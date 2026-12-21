@@ -255,6 +255,76 @@ public class BattleGameModeController : MonoBehaviour
         OnArmiesSpawned?.Invoke(playerSquads, enemySquads);
     }
 
+    // Survival owns the interval between waves. Normal battles still use StartBattle.
+    public bool DeploySurvivalArmy()
+    {
+        if (state != BattleGameState.Setup || !CanStartBattle() ||
+            playerSquads.Count != 0 || enemySquads.Count != 0)
+            return false;
+
+        startBattleAutomatically = false;
+        SpawnArmy(battleDefinition.playerArmy, GameManager.Instance.PlayerFaction,
+            true, playerSquads);
+        if (!HasSurvivalArmy)
+            return false;
+
+        return true;
+    }
+
+    public int SurvivingPlayerSquadCount
+    {
+        get
+        {
+            int count = 0;
+            foreach (var squad in playerSquads)
+                if (IsSurvivor(squad))
+                    count++;
+            return count;
+        }
+    }
+    public bool HasSurvivalArmy => HasLivingSquads(playerSquads);
+
+    static bool IsSurvivor(SquadController squad) =>
+        squad != null && squad.Roster != null && squad.Roster.HasLivingSoldiers &&
+        (squad.Morale == null || !squad.Morale.HasRoutedOffField);
+
+    public void FinishSurvivalWave()
+    {
+        if (state != BattleGameState.Victory && state != BattleGameState.Defeat)
+            return;
+
+        ClearBattleParticipationTracking();
+        DestroySquads(enemySquads);
+        enemySquads.Clear();
+    }
+
+    public bool StartSurvivalWave(IReadOnlyList<BattleSquadEntry> enemies)
+    {
+        if ((state != BattleGameState.Setup && state != BattleGameState.Victory) ||
+            !CanStartBattle() || !HasSurvivalArmy || enemies == null ||
+            CountRequestedSquads(enemies) == 0)
+            return false;
+
+        ClearBattleParticipationTracking();
+        DestroySquads(enemySquads);
+        playerSquads.RemoveAll(squad => !IsSurvivor(squad));
+
+        foreach (SquadController squad in playerSquads)
+            RegisterBattleParticipation(squad, null, squad.Roster.LivingCount, true);
+
+        LastBattleResult = null;
+        battleElapsedTime = 0f;
+        SetState(BattleGameState.Setup);
+        SpawnArmy(enemies, GameManager.Instance.EnemyFaction, false, enemySquads);
+        if (!HasLivingSquads(enemySquads))
+            return false;
+
+        battleEndCheckTimer = battleEndCheckInterval;
+        SetState(BattleGameState.Battle);
+        OnArmiesSpawned?.Invoke(playerSquads, enemySquads);
+        return true;
+    }
+
     public void RestartBattle()
     {
         StartBattle();
@@ -628,10 +698,7 @@ public class BattleGameModeController : MonoBehaviour
         {
             SquadController squad = squads[index];
 
-            if (squad != null &&
-                squad.Roster != null &&
-                squad.Roster.HasLivingSoldiers &&
-                (squad.Morale == null || !squad.Morale.HasRoutedOffField))
+            if (IsSurvivor(squad))
             {
                 return true;
             }
