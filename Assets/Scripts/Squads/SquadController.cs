@@ -619,6 +619,9 @@ public class SquadController : MonoBehaviour,
 
     public void OrderStop()
     {
+        if (Morale != null && Morale.IsRoutingOrRouted)
+            return;
+
         queuedCommands.Clear();
 
         Combat.ClearTargets();
@@ -715,6 +718,9 @@ public class SquadController : MonoBehaviour,
 
     public void OrderAttackMove(Vector3 destination) // UNUSED
     {
+        if (Morale != null && Morale.IsRoutingOrRouted)
+            return;
+
         Vector3 facing = Movement.ResolveFacing(destination);
 
         Movement.OrderMove(destination, facing);
@@ -723,6 +729,9 @@ public class SquadController : MonoBehaviour,
 
     public void OrderWithdraw(Vector3 destination) // UNUSED 
     {
+        if (Morale != null && Morale.IsRoutingOrRouted)
+            return;
+
         if (State == SquadState.InCombat)
             Combat.BeginCombatLockedMoveOrder();
         else
@@ -736,6 +745,9 @@ public class SquadController : MonoBehaviour,
 
     public void SetFormation(SquadFormation formation)
     {
+        if (Morale != null && Morale.IsRoutingOrRouted)
+            return;
+
         if (State == SquadState.InCombat ||
             State == SquadState.ApproachingCombat ||
             State == SquadState.Charging)

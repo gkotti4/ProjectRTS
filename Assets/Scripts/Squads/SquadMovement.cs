@@ -317,8 +317,6 @@ public class SquadMovement : MonoBehaviour
         routingZone = zone;
         routingSoldierOffsets.Clear();
 
-        SyncRootToLivingSoldierCenter();
-
         if (roster == null)
             return;
 
@@ -642,17 +640,16 @@ public class SquadMovement : MonoBehaviour
         CompleteMovementOrReform(allowArrivalStateChange);
     }
     
-    public void SyncRootToLivingSoldierCenter()
+    // Return the same sample used to position the virtual root, preserving root height.
+    public Vector3 SyncRootToLivingSoldierCenter()
     {
         if (roster == null || !roster.HasLivingSoldiers)
-            return;
+            return transform.position;
 
+        // A living squad can legitimately be centered at the world origin.
         Vector3 center = GetAverageLivingSoldierPosition();
-
-        if (center == Vector3.zero)
-            return;
-
         MoveRootToVirtualPoint(center);
+        return center;
     }
     
     // NEW: default travel squad rotation to facing

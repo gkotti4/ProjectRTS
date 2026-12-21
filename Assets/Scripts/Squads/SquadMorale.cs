@@ -61,6 +61,7 @@ public class SquadMorale : MonoBehaviour
     [SerializeField] private bool moraleDebugRouteSelectedSquad = true;
 
     [SerializeField] private KeyCode moraleDebugRouteKey = KeyCode.M;
+    [SerializeField] private bool logRoutingStart;
 
     #endregion
 
@@ -401,16 +402,24 @@ public class SquadMorale : MonoBehaviour
             return;
         }
 
-        bool playerSide = ResolvePlayerArmySide();
+        squad.Combat?.ClearTargets();
 
-        currentRoutZone = battleMap.GetBestRoutZone(
-            playerSide,
-            transform.position);
+        // Combat can leave the virtual anchor in a different zone's catchment.
+        Vector3 previousRoot = transform.position;
+        Vector3 bodyCenter = movement.SyncRootToLivingSoldierCenter();
+        currentRoutZone = battleMap.GetBestRoutZone(ResolvePlayerArmySide(), bodyCenter);
+
+        if (logRoutingStart)
+        {
+            Vector3 gap = previousRoot - bodyCenter;
+            gap.y = 0f;
+            Debug.Log($"{name} routing: root={previousRoot}, living center={bodyCenter}, " +
+                      $"horizontal gap={gap.magnitude:F2}, zone={currentRoutZone.center}", this);
+        }
 
         if (!IsShattered)
             state = SquadMoraleState.Routing;
 
-        squad.Combat?.ClearTargets();
         movement.BeginRouting(currentRoutZone);
         squad.SetState(SquadState.Routing);
     }
