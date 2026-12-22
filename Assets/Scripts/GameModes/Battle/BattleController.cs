@@ -284,7 +284,7 @@ public class BattleGameModeController : MonoBehaviour
     }
     public bool HasSurvivalArmy => HasLivingSquads(playerSquads);
 
-    static bool IsSurvivor(SquadController squad) =>
+    internal static bool IsSurvivor(SquadController squad) =>
         squad != null && squad.Roster != null && squad.Roster.HasLivingSoldiers &&
         (squad.Morale == null || !squad.Morale.HasRoutedOffField);
 

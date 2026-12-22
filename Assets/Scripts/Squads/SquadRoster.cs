@@ -152,26 +152,79 @@ public class SquadRoster : MonoBehaviour
             : Mathf.Clamp(authoredStartingCount, 1, maximumCount);
 
         for (int i = 0; i < count; i++)
+            SpawnSoldier(i, count);
+    }
+
+    SoldierController SpawnSoldier(int index, int count)
+    {
+        Vector3 position = GetInitialSpawnPosition(index, count);
+        SoldierData data = squadData.soldierData;
+        SoldierController soldier = Instantiate(data.prefab, position, transform.rotation, soldierParent);
+        soldier.Initialize(data, squad, this, _faction);
+        soldier.SetSlotIndex(index);
+        soldier.SetLastSlotPosition(position);
+        soldiers.Add(soldier);
+        return soldier;
+    }
+
+    // Replace losses only. An under-strength deployment must not grow to the prefab cap.
+    public int MissingSoldierCount
+    {
+        get
         {
-            Vector3 spawnPosition = GetInitialSpawnPosition(i, count);
+            if (squad == null || !squad.IsInitialized)
+                return 0;
 
-            SoldierController soldier = Instantiate(
-                soldierData.prefab,
-                spawnPosition,
-                transform.rotation,
-                soldierParent);
-
-            soldier.Initialize(
-                soldierData,
-                squad,
-                this,
-                _faction);
-
-            soldier.SetSlotIndex(i);
-            soldier.SetLastSlotPosition(spawnPosition);
-
-            soldiers.Add(soldier);
+            var capacity = squad.Stats.capacity;
+            int target = Mathf.Min(squad.Health.TotalSoldiers,
+                Mathf.Min(capacity.startingSoldierCount, capacity.maximumSoldierCount));
+            return Mathf.Max(0, target - LivingCount);
         }
+    }
+
+    public int Replenish(int requested)
+    {
+        if (requested <= 0 || !HasLivingSoldiers || squad == null ||
+            (squad.Morale != null && squad.Morale.HasRoutedOffField))
+            return 0;
+
+        int amount = Mathf.Min(requested, MissingSoldierCount);
+        if (amount == 0)
+            return 0;
+
+        if (soldierParent == null)
+            soldierParent = GetOrCreateRuntimeSoldierParent();
+
+        // Dead bodies already own their delayed destruction. Drop their roster entries
+        // so a subsequent stat refresh cannot count them alongside replacements.
+        soldiers.RemoveAll(soldier => soldier == null || !soldier.IsAlive);
+        squad.Movement.SyncRootToLivingSoldierCenter();
+        int targetCount = soldiers.Count + amount;
+        TeamVisualSettings visuals = _faction.Visuals;
+        for (int i = soldiers.Count; i < targetCount; i++)
+        {
+            SoldierController soldier = SpawnSoldier(i, targetCount);
+            soldier.ApplyTeamColors(visuals.selectionColor, visuals.hoverColor);
+            soldier.SetSelectionVisual(squad.IsSelected);
+        }
+
+        // An earlier upgrade may have recalculated max HP from a smaller roster.
+        // Preserve the starting denominator unless the live roster outgrows it.
+        int liveMaximum = 0;
+        foreach (SoldierController soldier in soldiers)
+            liveMaximum += soldier.Health.MaxHealth;
+        if (liveMaximum > squad.Health.MaxHealth)
+            squad.Health.RefreshMaximumHealthFromRoster();
+
+        squad.Formation.Rebuild();
+        if (squad.State != SquadState.Routing)
+        {
+            squad.Movement.BeginReform();
+            squad.SetState(SquadState.Reforming);
+        }
+
+        OnRosterChanged?.Invoke(this);
+        return amount;
     }
 
     Vector3 GetInitialSpawnPosition(int index, int count)

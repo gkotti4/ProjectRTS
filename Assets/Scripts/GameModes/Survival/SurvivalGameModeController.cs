@@ -17,11 +17,23 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     public bool HasNextWave => WaveNumber < TotalWaveCount && State != Phase.Defeat && State != Phase.Error;
     public int CurrentCurrency { get; private set; }
     public int SurvivingPlayerSquadCount => battle != null ? battle.SurvivingPlayerSquadCount : 0;
+    public bool IsFinalWave => CurrentWaveIndex >= 0 && CurrentWaveIndex == TotalWaveCount - 1;
+    public string CurrentWaveDisplayName => GetWaveDisplayName(CurrentWaveIndex);
+    public string NextWaveDisplayName => HasNextWave ? GetWaveDisplayName(CurrentWaveIndex + 1) : string.Empty;
+    public string NextWavePreviewText => HasNextWave ? GetWavePreviewText(CurrentWaveIndex + 1) : string.Empty;
+    public string NextWaveArmySummary => HasNextWave ? BuildWaveArmySummary(CurrentWaveIndex + 1) : string.Empty;
 
     [Tooltip("Ordered waves. Leave empty to use the original two slots and test defaults.")]
     [SerializeField] private List<SurvivalWaveData> waves = new List<SurvivalWaveData>();
     [SerializeField] private SurvivalWaveData firstWave;
     [SerializeField] private SurvivalWaveData secondWave;
+
+    [Header("Preparation recovery")]
+    [SerializeField, Range(0f, 1f)] private float survivalRecoveryHealFraction = 0.50f;
+    [SerializeField, Range(0f, 1f)] private float survivalRecoveryCasualtyReplenishFraction = 0.25f;
+
+    public int LastRecoveryHealthRestored { get; private set; }
+    public int LastRecoverySoldiersRestored { get; private set; }
 
     [Header("Preparation rewards")]
     [SerializeField] private List<UpgradeData> upgradePool = new List<UpgradeData>();
@@ -127,7 +139,7 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     void BeginWave()
     {
         int next = CurrentWaveIndex + 1;
-        SurvivalWaveData wave = waves.Count > 0 ? waves[next] : (next == 0 ? firstWave : secondWave);
+        SurvivalWaveData wave = GetWave(next);
         if (waves.Count > 0 && wave == null)
         {
             Fail($"Missing Survival wave at index {next}.");
@@ -171,6 +183,104 @@ public sealed class SurvivalGameModeController : MonoBehaviour
         SetState(HasNextWave ? Phase.Preparation : Phase.Victory);
     }
 
+    SurvivalWaveData GetWave(int waveIndex)
+    {
+        if (waveIndex < 0 || waveIndex >= TotalWaveCount)
+            return null;
+
+        if (waves.Count > 0)
+            return waveIndex < waves.Count ? waves[waveIndex] : null;
+
+        return waveIndex == 0 ? firstWave : secondWave;
+    }
+
+    string GetWaveDisplayName(int waveIndex)
+    {
+        if (waveIndex < 0 || waveIndex >= TotalWaveCount)
+            return string.Empty;
+
+        SurvivalWaveData wave = GetWave(waveIndex);
+        if (wave != null && !string.IsNullOrWhiteSpace(wave.waveName))
+            return wave.waveName.Trim();
+
+        return waveIndex == TotalWaveCount - 1
+            ? $"Final Wave ({waveIndex + 1})"
+            : $"Wave {waveIndex + 1}";
+    }
+
+    string GetWavePreviewText(int waveIndex)
+    {
+        SurvivalWaveData wave = GetWave(waveIndex);
+        return wave != null && !string.IsNullOrWhiteSpace(wave.previewText)
+            ? wave.previewText.Trim()
+            : string.Empty;
+    }
+
+    string BuildWaveArmySummary(int waveIndex)
+    {
+        SurvivalWaveData wave = GetWave(waveIndex);
+        IReadOnlyList<BattleSquadEntry> enemies = wave != null
+            ? wave.enemyArmy
+            : battle != null && battle.BattleDefinition != null
+                ? battle.BattleDefinition.enemyArmy
+                : null;
+
+        if (enemies == null || enemies.Count == 0)
+            return "Enemy force unknown";
+
+        var parts = new List<string>();
+        for (int index = 0; index < enemies.Count; index++)
+        {
+            BattleSquadEntry entry = enemies[index];
+            if (entry.squadData == null)
+                continue;
+
+            int count = Mathf.Max(1, entry.squadCount);
+            string squadName = !string.IsNullOrWhiteSpace(entry.squadData.squadName)
+                ? entry.squadData.squadName
+                : entry.squadData.name;
+
+            parts.Add(count > 1 ? $"{count}x {squadName}" : squadName);
+        }
+
+        return parts.Count > 0
+            ? string.Join("   •   ", parts)
+            : "Enemy force unknown";
+    }
+
+    void RecoverSurvivors()
+    {
+        LastRecoveryHealthRestored = 0;
+        LastRecoverySoldiersRestored = 0;
+        float healFraction = Mathf.Clamp01(survivalRecoveryHealFraction);
+        float replenishFraction = Mathf.Clamp01(survivalRecoveryCasualtyReplenishFraction);
+
+        foreach (SquadController squad in battle.PlayerSquads)
+        {
+            if (!BattleGameModeController.IsSurvivor(squad))
+                continue;
+
+            SquadRoster roster = squad.Roster;
+            foreach (SoldierController soldier in roster.Soldiers)
+            {
+                if (soldier == null || !soldier.IsAlive)
+                    continue;
+
+                SoldierHealth health = soldier.Health;
+                int before = health.CurrentHealth;
+                int amount = Mathf.CeilToInt((health.MaxHealth - before) * healFraction);
+                if (amount <= 0)
+                    continue;
+
+                health.Heal(amount);
+                LastRecoveryHealthRestored += health.CurrentHealth - before;
+            }
+
+            int replacements = Mathf.CeilToInt(roster.MissingSoldierCount * replenishFraction);
+            LastRecoverySoldiersRestored += roster.Replenish(replacements);
+        }
+    }
+
     void OfferUpgrade()
     {
         HasPendingUpgradeChoice = upgradePanel != null &&
@@ -209,7 +319,10 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     {
         State = state;
         if (state == Phase.Preparation)
+        {
             OfferUpgrade();
+            RecoverSurvivors();
+        }
         else
             CloseChoice();
         OnSurvivalStateChanged?.Invoke(state);
