@@ -8,6 +8,8 @@ public sealed class SurvivalHUD : MonoBehaviour
     private SurvivalGameModeController run;
     private TextMeshProUGUI status;
     private TextMeshProUGUI preview;
+    private TextMeshProUGUI preparationFeedback;
+    private TextMeshProUGUI nextLabel;
     private Button next;
 
     private GameObject resultPanel;
@@ -31,18 +33,23 @@ public sealed class SurvivalHUD : MonoBehaviour
         hud.preview = Label(previewPanel, 500, 54, 0, 15);
         hud.preview.enableWordWrapping = true;
 
-        RectTransform button = MakeRect("Start Next Wave", panel, 180, 36, -116);
+        RectTransform feedbackPanel = MakeRect("Preparation Feedback", panel, 520, 34, -112);
+        feedbackPanel.gameObject.AddComponent<Image>().color = new Color32(18, 28, 37, 205);
+        hud.preparationFeedback = Label(feedbackPanel, 500, 32, 0, 14);
+
+        RectTransform button = MakeRect("Start Next Wave", panel, 210, 36, -154);
         var background = button.gameObject.AddComponent<Image>();
         background.color = new Color32(31, 103, 85, 255);
         hud.next = button.gameObject.AddComponent<Button>();
         hud.next.targetGraphic = background;
-        Label(button, 180, 36, 0, 17).text = "Start Next Wave";
+        hud.nextLabel = Label(button, 210, 36, 0, 17);
+        hud.nextLabel.text = "Start Next Wave";
         hud.next.onClick.AddListener(controller.StartNextWave);
 
         hud.CreateResultPanel(canvas.transform);
 
         controller.OnSurvivalStateChanged += hud.Refresh;
-        controller.OnUpgradeChoiceResolved += hud.RefreshButton;
+        controller.OnUpgradeChoiceResolved += hud.RefreshPreparationState;
         hud.Refresh(controller.State);
     }
 
@@ -106,9 +113,9 @@ public sealed class SurvivalHUD : MonoBehaviour
             ? run.CurrentWaveDisplayName
             : "Survival";
 
-        status.text = $"{waveLabel}   •   {state}   •   Currency {run.CurrentCurrency}";
+        status.text = $"{waveLabel}   |   {state}   |   Currency {run.CurrentCurrency}";
         RefreshPreview();
-        RefreshButton();
+        RefreshPreparationState();
         RefreshResult();
     }
 
@@ -135,12 +142,35 @@ public sealed class SurvivalHUD : MonoBehaviour
             $"{run.NextWaveArmySummary}{hint}";
     }
 
-    void RefreshButton()
+    void RefreshPreparationState()
     {
-        next.gameObject.SetActive(
+        bool isPreparation =
             run.State == SurvivalGameModeController.Phase.Preparation &&
-            run.HasNextWave);
+            run.HasNextWave;
+
+        preparationFeedback.transform.parent.gameObject.SetActive(isPreparation);
+        next.gameObject.SetActive(isPreparation);
+
+        if (!isPreparation)
+            return;
+
+        string recoveryText =
+            $"Recovered +{run.LastRecoveryHealthRestored} HP";
+
+        if (run.LastRecoverySoldiersRestored > 0)
+            recoveryText += $"   |   +{run.LastRecoverySoldiersRestored} soldiers";
+
+        string actionText = run.HasPendingUpgradeChoice
+            ? "Choose an upgrade to continue"
+            : "Army ready";
+
+        preparationFeedback.text =
+            $"{recoveryText}   |   {actionText}";
+
         next.interactable = run.CanStartNextWave;
+        nextLabel.text = run.HasPendingUpgradeChoice
+            ? "Choose Upgrade First"
+            : "Start Next Wave";
     }
 
     void RefreshResult()
@@ -165,7 +195,7 @@ public sealed class SurvivalHUD : MonoBehaviour
             $"Surviving Squads: {run.SurvivingPlayerSquadCount}\n" +
             $"Casualties Suffered: {run.TotalCasualtiesSuffered}\n" +
             $"Damage Dealt: {run.TotalDamageDealt}\n" +
-            $"Currency Earned: {run.CurrentCurrency}   •   Battle Time: {minutes:00}:{seconds:00}";
+            $"Currency Earned: {run.CurrentCurrency}   |   Battle Time: {minutes:00}:{seconds:00}";
     }
 
     void ReturnToHub()
@@ -179,7 +209,7 @@ public sealed class SurvivalHUD : MonoBehaviour
         if (run != null)
         {
             run.OnSurvivalStateChanged -= Refresh;
-            run.OnUpgradeChoiceResolved -= RefreshButton;
+            run.OnUpgradeChoiceResolved -= RefreshPreparationState;
         }
 
         if (returnToHub != null)
