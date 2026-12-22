@@ -16,6 +16,10 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     public int TotalWaveCount => waves.Count > 0 ? waves.Count : 2;
     public bool HasNextWave => WaveNumber < TotalWaveCount && State != Phase.Defeat && State != Phase.Error;
     public int CurrentCurrency { get; private set; }
+    public int WavesCleared { get; private set; }
+    public int TotalCasualtiesSuffered { get; private set; }
+    public int TotalDamageDealt { get; private set; }
+    public float RunBattleTime { get; private set; }
     public int SurvivingPlayerSquadCount => battle != null ? battle.SurvivingPlayerSquadCount : 0;
     public bool IsFinalWave => CurrentWaveIndex >= 0 && CurrentWaveIndex == TotalWaveCount - 1;
     public string CurrentWaveDisplayName => GetWaveDisplayName(CurrentWaveIndex);
@@ -172,15 +176,39 @@ public sealed class SurvivalGameModeController : MonoBehaviour
         if (State != Phase.WaveActive)
             return;
 
+        RecordWaveResult(result);
         battle.FinishSurvivalWave();
-        if (!result.PlayerWon)
+
+        if (result == null || !result.PlayerWon)
         {
             SetState(Phase.Defeat);
             return;
         }
 
+        WavesCleared++;
         CurrentCurrency += activeReward;
         SetState(HasNextWave ? Phase.Preparation : Phase.Victory);
+    }
+
+    void RecordWaveResult(BattleResult result)
+    {
+        if (result == null)
+            return;
+
+        RunBattleTime += Mathf.Max(0f, result.battleDuration);
+
+        if (result.playerSquads == null)
+            return;
+
+        for (int index = 0; index < result.playerSquads.Count; index++)
+        {
+            BattleSquadResult squadResult = result.playerSquads[index];
+            if (squadResult == null)
+                continue;
+
+            TotalCasualtiesSuffered += Mathf.Max(0, squadResult.casualtyCount);
+            TotalDamageDealt += Mathf.Max(0, squadResult.damageDealt);
+        }
     }
 
     SurvivalWaveData GetWave(int waveIndex)
@@ -244,7 +272,7 @@ public sealed class SurvivalGameModeController : MonoBehaviour
         }
 
         return parts.Count > 0
-            ? string.Join("   •   ", parts)
+            ? string.Join("   â€¢   ", parts)
             : "Enemy force unknown";
     }
 

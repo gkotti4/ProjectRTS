@@ -1,5 +1,6 @@
 using TMPro;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
 public sealed class SurvivalHUD : MonoBehaviour
@@ -8,6 +9,11 @@ public sealed class SurvivalHUD : MonoBehaviour
     private TextMeshProUGUI status;
     private TextMeshProUGUI preview;
     private Button next;
+
+    private GameObject resultPanel;
+    private TextMeshProUGUI resultTitle;
+    private TextMeshProUGUI resultSummary;
+    private Button returnToHub;
 
     public static void Create(Transform parent, SurvivalGameModeController controller)
     {
@@ -33,9 +39,36 @@ public sealed class SurvivalHUD : MonoBehaviour
         Label(button, 180, 36, 0, 17).text = "Start Next Wave";
         hud.next.onClick.AddListener(controller.StartNextWave);
 
+        hud.CreateResultPanel(canvas.transform);
+
         controller.OnSurvivalStateChanged += hud.Refresh;
         controller.OnUpgradeChoiceResolved += hud.RefreshButton;
         hud.Refresh(controller.State);
+    }
+
+    void CreateResultPanel(Transform canvas)
+    {
+        RectTransform panel = MakeRect("Survival Result", canvas, 430, 250, -180);
+        panel.anchorMin = panel.anchorMax = panel.pivot = new Vector2(0.5f, 0.5f);
+        panel.anchoredPosition = Vector2.zero;
+        panel.gameObject.AddComponent<Image>().color = new Color32(18, 28, 37, 245);
+        resultPanel = panel.gameObject;
+
+        resultTitle = Label(panel, 390, 48, 82, 30);
+        resultTitle.fontStyle = FontStyles.Bold;
+
+        resultSummary = Label(panel, 390, 105, 10, 17);
+        resultSummary.enableWordWrapping = true;
+
+        RectTransform buttonRect = MakeRect("Return To Hub", panel, 190, 40, -82);
+        var background = buttonRect.gameObject.AddComponent<Image>();
+        background.color = new Color32(31, 103, 85, 255);
+        returnToHub = buttonRect.gameObject.AddComponent<Button>();
+        returnToHub.targetGraphic = background;
+        Label(buttonRect, 190, 40, 0, 17).text = "Return to Hub";
+        returnToHub.onClick.AddListener(ReturnToHub);
+
+        resultPanel.SetActive(false);
     }
 
     static RectTransform MakeRect(string title, Transform parent, float width, float height, float y)
@@ -76,6 +109,7 @@ public sealed class SurvivalHUD : MonoBehaviour
         status.text = $"{waveLabel}   •   {state}   •   Currency {run.CurrentCurrency}";
         RefreshPreview();
         RefreshButton();
+        RefreshResult();
     }
 
     void RefreshPreview()
@@ -109,6 +143,37 @@ public sealed class SurvivalHUD : MonoBehaviour
         next.interactable = run.CanStartNextWave;
     }
 
+    void RefreshResult()
+    {
+        bool showResult =
+            run.State == SurvivalGameModeController.Phase.Victory ||
+            run.State == SurvivalGameModeController.Phase.Defeat;
+
+        resultPanel.SetActive(showResult);
+        if (!showResult)
+            return;
+
+        bool victory = run.State == SurvivalGameModeController.Phase.Victory;
+        resultTitle.text = victory ? "SURVIVAL VICTORY" : "SURVIVAL DEFEAT";
+
+        int totalSeconds = Mathf.Max(0, Mathf.FloorToInt(run.RunBattleTime));
+        int minutes = totalSeconds / 60;
+        int seconds = totalSeconds % 60;
+
+        resultSummary.text =
+            $"Waves Cleared: {run.WavesCleared} / {run.TotalWaveCount}\n" +
+            $"Surviving Squads: {run.SurvivingPlayerSquadCount}\n" +
+            $"Casualties Suffered: {run.TotalCasualtiesSuffered}\n" +
+            $"Damage Dealt: {run.TotalDamageDealt}\n" +
+            $"Currency Earned: {run.CurrentCurrency}   •   Battle Time: {minutes:00}:{seconds:00}";
+    }
+
+    void ReturnToHub()
+    {
+        Scene activeScene = SceneManager.GetActiveScene();
+        SceneManager.LoadScene(activeScene.name);
+    }
+
     void OnDestroy()
     {
         if (run != null)
@@ -116,5 +181,8 @@ public sealed class SurvivalHUD : MonoBehaviour
             run.OnSurvivalStateChanged -= Refresh;
             run.OnUpgradeChoiceResolved -= RefreshButton;
         }
+
+        if (returnToHub != null)
+            returnToHub.onClick.RemoveListener(ReturnToHub);
     }
 }
