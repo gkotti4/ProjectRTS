@@ -67,6 +67,26 @@ public sealed class SurvivalGameModeController : MonoBehaviour
             string path = UnityEditor.AssetDatabase.GUIDToAssetPath(guid);
             run.upgradePool.Add(UnityEditor.AssetDatabase.LoadAssetAtPath<UpgradeData>(path));
         }
+
+        // Prototype SurvivalWaveData assets are intentionally discovered by path/name
+        // so the Play Mode launcher remains scene-wiring free.
+        string[] waveGuids = UnityEditor.AssetDatabase.FindAssets(
+            "t:SurvivalWaveData",
+            new[] { SurvivalPrototypeSetupTool.WaveAssetFolder });
+
+        var wavePaths = new List<string>(waveGuids.Length);
+        foreach (string guid in waveGuids)
+            wavePaths.Add(UnityEditor.AssetDatabase.GUIDToAssetPath(guid));
+
+        wavePaths.Sort(System.StringComparer.Ordinal);
+        foreach (string path in wavePaths)
+        {
+            SurvivalWaveData wave =
+                UnityEditor.AssetDatabase.LoadAssetAtPath<SurvivalWaveData>(path);
+
+            if (wave != null)
+                run.waves.Add(wave);
+        }
     }
 #endif
 
@@ -272,7 +292,7 @@ public sealed class SurvivalGameModeController : MonoBehaviour
         }
 
         return parts.Count > 0
-            ? string.Join("   â€¢   ", parts)
+            ? string.Join("   Ã¢â‚¬Â¢   ", parts)
             : "Enemy force unknown";
     }
 
