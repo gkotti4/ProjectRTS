@@ -26,6 +26,7 @@ public sealed class SurvivalHUD : MonoBehaviour
         Label(button, 180).text = "Start Next Wave";
         hud.next.onClick.AddListener(controller.StartNextWave);
         controller.OnSurvivalStateChanged += hud.Refresh;
+        controller.OnUpgradeChoiceResolved += hud.RefreshButton;
         hud.Refresh(controller.State);
     }
 
@@ -52,12 +53,21 @@ public sealed class SurvivalHUD : MonoBehaviour
     {
         string state = phase == SurvivalGameModeController.Phase.WaveActive ? "Wave Active" : phase.ToString();
         status.text = $"Wave {run.WaveNumber} / {run.TotalWaveCount}     {state}     Currency {run.CurrentCurrency}";
-        next.gameObject.SetActive(phase == SurvivalGameModeController.Phase.Preparation && run.HasNextWave);
+        RefreshButton();
+    }
+
+    void RefreshButton()
+    {
+        next.gameObject.SetActive(run.State == SurvivalGameModeController.Phase.Preparation && run.HasNextWave);
+        next.interactable = run.CanStartNextWave;
     }
 
     void OnDestroy()
     {
         if (run != null)
+        {
             run.OnSurvivalStateChanged -= Refresh;
+            run.OnUpgradeChoiceResolved -= RefreshButton;
+        }
     }
 }

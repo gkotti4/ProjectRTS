@@ -8,6 +8,9 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     public Phase State { get; private set; } = Phase.Setup;
 
     public event System.Action<Phase> OnSurvivalStateChanged;
+    public event System.Action OnUpgradeChoiceResolved;
+    public bool HasPendingUpgradeChoice { get; private set; }
+    public bool CanStartNextWave => State == Phase.Preparation && HasNextWave && !HasPendingUpgradeChoice;
     public int CurrentWaveIndex { get; private set; } = -1;
     public int WaveNumber => CurrentWaveIndex + 1;
     public int TotalWaveCount => waves.Count > 0 ? waves.Count : 2;
@@ -19,6 +22,10 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     [SerializeField] private List<SurvivalWaveData> waves = new List<SurvivalWaveData>();
     [SerializeField] private SurvivalWaveData firstWave;
     [SerializeField] private SurvivalWaveData secondWave;
+
+    [Header("Preparation rewards")]
+    [SerializeField] private List<UpgradeData> upgradePool = new List<UpgradeData>();
+    [SerializeField] private UpgradeSelectionPanelUI upgradePanel;
     private BattleGameModeController battle;
     private int activeReward;
 
@@ -36,7 +43,14 @@ public sealed class SurvivalGameModeController : MonoBehaviour
             return;
         }
 
-        BattleGameModeController.Instance.gameObject.AddComponent<SurvivalGameModeController>();
+        var run = BattleGameModeController.Instance.gameObject.AddComponent<SurvivalGameModeController>();
+        // This editor-only launch creates a component without Inspector references.
+        foreach (string guid in UnityEditor.AssetDatabase.FindAssets("Survival_ t:UpgradeData",
+                     new[] { "Assets/ScriptableObjects/Progression/Upgrades" }))
+        {
+            string path = UnityEditor.AssetDatabase.GUIDToAssetPath(guid);
+            run.upgradePool.Add(UnityEditor.AssetDatabase.LoadAssetAtPath<UpgradeData>(path));
+        }
     }
 #endif
 
@@ -61,6 +75,9 @@ public sealed class SurvivalGameModeController : MonoBehaviour
                      FindObjectsInactive.Include, FindObjectsSortMode.None))
             panel.enabled = false;
 
+        if (upgradePanel == null)
+            upgradePanel = FindFirstObjectByType<UpgradeSelectionPanelUI>(FindObjectsInactive.Include);
+
         battle.OnBattleResolved += HandleResult;
         if (BattleHUDUI.Instance != null)
             SurvivalHUD.Create(BattleHUDUI.Instance.transform, this);
@@ -72,6 +89,7 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     {
         if (battle != null)
             battle.OnBattleResolved -= HandleResult;
+        CloseChoice();
     }
 
     void Update()
@@ -94,7 +112,7 @@ public sealed class SurvivalGameModeController : MonoBehaviour
 
     public void StartNextWave()
     {
-        if (State != Phase.Preparation || !HasNextWave || battle == null)
+        if (!CanStartNextWave || battle == null)
             return;
 
         if (!battle.HasSurvivalArmy)
@@ -153,9 +171,47 @@ public sealed class SurvivalGameModeController : MonoBehaviour
         SetState(HasNextWave ? Phase.Preparation : Phase.Victory);
     }
 
+    void OfferUpgrade()
+    {
+        HasPendingUpgradeChoice = upgradePanel != null &&
+            upgradePanel.ShowUpgradeChoices(upgradePool, SelectUpgrade, 3);
+    }
+
+    void SelectUpgrade(UpgradeData upgrade)
+    {
+        if (State != Phase.Preparation || !HasPendingUpgradeChoice)
+            return;
+
+        // Consume the offer before synchronous faction notifications can re-enter it.
+        upgradePanel.HideUpgradeChoices();
+        var manager = GameManager.Instance;
+        if (manager == null || !manager.TryApplyFactionUpgrade(
+                upgrade, manager.PlayerFaction, UpgradeGrantSource.ScenarioReward))
+        {
+            // Eligibility may have changed since the cards were generated.
+            OfferUpgrade();
+            if (HasPendingUpgradeChoice)
+                return;
+        }
+
+        HasPendingUpgradeChoice = false;
+        OnUpgradeChoiceResolved?.Invoke();
+    }
+
+    void CloseChoice()
+    {
+        if (HasPendingUpgradeChoice && upgradePanel != null)
+            upgradePanel.HideUpgradeChoices();
+        HasPendingUpgradeChoice = false;
+    }
+
     void SetState(Phase state)
     {
         State = state;
+        if (state == Phase.Preparation)
+            OfferUpgrade();
+        else
+            CloseChoice();
         OnSurvivalStateChanged?.Invoke(state);
     }
 

@@ -2,16 +2,8 @@ using System.Collections.Generic;
 using UnityEngine;
 
 /// <summary>
-/// Post-battle upgrade-choice coordinator for Battle Test Mode.
-///
-/// Responsibilities:
-/// - reads the current BattleDefinitionData.rewardUpgradePool
-/// - filters to faction upgrades the player can currently apply
-/// - presents a small random set of unique UpgradeData choices
-/// - applies exactly one chosen reward to the player faction
-/// - advances the battle run after a successful selection
-///
-/// The GridLayoutGroup / card arrangement stays authored entirely in the scene.
+/// Shared faction reward cards. The parameterless entry point owns the Battle Test
+/// flow. Other modes provide their own selection handler and decide when to close.
 /// </summary>
 [DisallowMultipleComponent]
 public class UpgradeSelectionPanelUI : MonoBehaviour
@@ -69,17 +61,31 @@ public class UpgradeSelectionPanelUI : MonoBehaviour
     public bool ShowUpgradeChoices()
     {
         ResolveBattleController();
+        return ShowUpgradeChoices(battleGameModeController?.BattleDefinition?.rewardUpgradePool,
+            HandleUpgradeSelected, upgradeChoiceCount);
+    }
+
+    public bool ShowUpgradeChoices(IReadOnlyList<UpgradeData> pool,
+        System.Action<UpgradeData> onSelected, int maxChoices)
+    {
         ClearCards();
         selectionCommitted = false;
 
-        if (!TryBuildValidUpgradePool())
+        if (cardContainer == null || upgradeCardPrefab == null || onSelected == null ||
+            !TryBuildValidUpgradePool(pool))
         {
             SetPanelVisible(false);
             return false;
         }
 
+        // The shared scene keeps this panel inactive until an offer exists.
+        gameObject.SetActive(true);
+        enabled = true;
+        if (!isActiveAndEnabled)
+            return false;
+
         int choiceCount = Mathf.Min(
-            Mathf.Max(1, upgradeChoiceCount),
+            Mathf.Max(1, maxChoices),
             validUpgradeBuffer.Count);
 
         Shuffle(validUpgradeBuffer);
@@ -97,7 +103,7 @@ public class UpgradeSelectionPanelUI : MonoBehaviour
             card.Initialize(
                 upgrade,
                 playerFaction.GetUpgradeStackCount(upgrade),
-                HandleUpgradeSelected);
+                onSelected);
 
             spawnedCards.Add(card);
         }
@@ -117,20 +123,11 @@ public class UpgradeSelectionPanelUI : MonoBehaviour
 
     #region Choice Generation
 
-    bool TryBuildValidUpgradePool()
+    bool TryBuildValidUpgradePool(IReadOnlyList<UpgradeData> rewardPool)
     {
         validUpgradeBuffer.Clear();
-
-        if (battleGameModeController == null ||
-            battleGameModeController.BattleDefinition == null ||
-            GameManager.Instance == null ||
-            GameManager.Instance.PlayerFaction == null)
-        {
+        if (GameManager.Instance == null || GameManager.Instance.PlayerFaction == null)
             return false;
-        }
-
-        List<UpgradeData> rewardPool =
-            battleGameModeController.BattleDefinition.rewardUpgradePool;
 
         if (rewardPool == null || rewardPool.Count == 0)
             return false;
@@ -144,7 +141,6 @@ public class UpgradeSelectionPanelUI : MonoBehaviour
             if (upgrade == null)
                 continue;
 
-            // Battle Test Mode currently grants faction-wide run rewards.
             // Squad-local rewards need a separate "which squad?" selection step.
             if (upgrade.scope != UpgradeScope.Faction)
                 continue;
@@ -256,7 +252,11 @@ public class UpgradeSelectionPanelUI : MonoBehaviour
             UpgradeCardUI card = spawnedCards[index];
 
             if (card != null)
+            {
+                card.Clear();
+                card.gameObject.SetActive(false);
                 Destroy(card.gameObject);
+            }
         }
 
         spawnedCards.Clear();
