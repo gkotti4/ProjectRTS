@@ -161,7 +161,10 @@ public static class ImpulseEmitter
         LayerMask layerMask = default,
         ISet<SoldierController> excludedTargets = null,
         ISet<SoldierController> affectedTargets = null,
-        ISet<SoldierController> contactedTargets = null)
+        ISet<SoldierController> contactedTargets = null,
+        float visualLaunchHeight = 0f,
+        float visualLaunchDuration = 0.40f,
+        float visualLaunchRotationDegrees = 18f)
     {
         capsuleRadius = Mathf.Max(0.01f, capsuleRadius);
         impulseMagnitude = Mathf.Max(0f, impulseMagnitude);
@@ -256,6 +259,19 @@ public static class ImpulseEmitter
                     resolvedDirection,
                     impulseMagnitude * distanceStrength,
                     duration);
+
+                float resolvedLaunchHeight =
+                    Mathf.Max(0f, visualLaunchHeight) * distanceStrength;
+
+                if (resolvedLaunchHeight > 0.05f &&
+                    targetSoldier.ImpactPresentation != null)
+                {
+                    targetSoldier.ImpactPresentation.PlayLaunch(
+                        resolvedDirection,
+                        resolvedLaunchHeight,
+                        visualLaunchDuration,
+                        Mathf.Max(0f, visualLaunchRotationDegrees) * distanceStrength);
+                }
 
                 affectedTargets?.Add(targetSoldier);
             }

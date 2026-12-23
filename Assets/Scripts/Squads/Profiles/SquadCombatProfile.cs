@@ -398,6 +398,21 @@ public class SquadCombatProfile : ScriptableObject
     [Min(0f)]
     public float chargeImpulseRadialBlend = 0.12f;
 
+    [Tooltip("Adds a small visual-only lift/tilt to soldiers struck by a meaningful FullCharge. Gameplay roots remain grounded and continue using the normal custom impulse system.")]
+    public bool chargeVisualLaunchEnabled = true;
+
+    [Tooltip("Maximum visual-only vertical lift at full charge speed before contact falloff.")]
+    [Min(0f)]
+    public float chargeVisualLaunchHeight = 0.45f;
+
+    [Tooltip("Duration of the visual lift/tilt arc. Keep short so cavalry contact reads as impact rather than a long airborne ragdoll.")]
+    [Min(0.05f)]
+    public float chargeVisualLaunchDuration = 0.40f;
+
+    [Tooltip("Maximum visual tilt during the FullCharge launch presentation.")]
+    [Min(0f)]
+    public float chargeVisualLaunchRotationDegrees = 18f;
+
 
     [FormerlySerializedAs("formationMeleeHitImpulseEnabled")]
     [Header("Melee Impact")]
@@ -554,6 +569,10 @@ public class SquadCombatProfile : ScriptableObject
 
         attackIntervalRandomMin = Mathf.Max(0f, attackIntervalRandomMin);
         attackIntervalRandomMax = Mathf.Max(0f, attackIntervalRandomMax);
+        chargeVisualLaunchHeight = Mathf.Max(0f, chargeVisualLaunchHeight);
+        chargeVisualLaunchDuration = Mathf.Max(0.05f, chargeVisualLaunchDuration);
+        chargeVisualLaunchRotationDegrees = Mathf.Max(0f, chargeVisualLaunchRotationDegrees);
+
         reserveForwardGapDistance = Mathf.Max(0f, reserveForwardGapDistance);
         reserveForwardGapRadius = Mathf.Max(0f, reserveForwardGapRadius);
         reserveMinimumBlockedSitTimeMin = Mathf.Max(0f, reserveMinimumBlockedSitTimeMin);

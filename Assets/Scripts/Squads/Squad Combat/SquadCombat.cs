@@ -1440,7 +1440,18 @@ public partial class SquadCombat : MonoBehaviour
                 affectedTargets: applyImpulse
                     ? formationChargeImpactedTargets
                     : null,
-                contactedTargets: formationChargeCurrentContacts);
+                contactedTargets: formationChargeCurrentContacts,
+                visualLaunchHeight:
+                    applyImpulse &&
+                    squadCombatProfile.chargeVisualLaunchEnabled
+                        ? squadCombatProfile.chargeVisualLaunchHeight *
+                          impulseSpeedStrength
+                        : 0f,
+                visualLaunchDuration:
+                    squadCombatProfile.chargeVisualLaunchDuration,
+                visualLaunchRotationDegrees:
+                    squadCombatProfile.chargeVisualLaunchRotationDegrees *
+                    impulseSpeedStrength);
 
             foreach (SoldierController contactedEnemy in formationChargeCurrentContacts)
                 RegisterFormationChargeContact(soldier, contactedEnemy);
