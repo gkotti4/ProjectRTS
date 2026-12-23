@@ -94,6 +94,8 @@ public class SoldierController : MonoBehaviour
     // They are watchdog values for catching missing animation events.
     private const bool actionDebugWarningsEnabled = true;
     private const float attackActionWarningSeconds = 3f;
+    private const float attackActionFailsafeSeconds = 4f;
+    private const float rangedAttackFailsafeGraceSeconds = 2f;
 
     // -----------------------------------------------------------------------------
     // Runtime Action Debug State
@@ -781,26 +783,54 @@ public class SoldierController : MonoBehaviour
 
     void TickActionDebugWatchdog()
     {
-        if (!actionDebugWarningsEnabled)
-            return;
-
-        // HitReact is intentionally timer-owned now. Attack remains animation-event
-        // owned because impact/release/end timing is part of the attack itself.
         if (ActionState != SoldierActionState.Attack)
             return;
 
-        if (hasLoggedActionStuckWarning)
-            return;
+        float elapsed = Time.time - currentActionStartedAt;
+        float failsafeSeconds = ResolveAttackActionFailsafeSeconds();
 
-        if (Time.time - currentActionStartedAt < attackActionWarningSeconds)
-            return;
+        if (actionDebugWarningsEnabled &&
+            !hasLoggedActionStuckWarning &&
+            elapsed >= Mathf.Min(attackActionWarningSeconds, failsafeSeconds))
+        {
+            hasLoggedActionStuckWarning = true;
 
-        hasLoggedActionStuckWarning = true;
+            Debug.LogWarning(
+                $"{name}: Attack action has remained locked for {elapsed:0.00}s. " +
+                $"It will be force-cancelled at {failsafeSeconds:0.00}s if the animation never completes.",
+                this);
+        }
+
+        if (elapsed < failsafeSeconds)
+            return;
 
         Debug.LogWarning(
-            $"{name}: ActionState 'Attack' has lasted longer than {attackActionWarningSeconds:0.00}s. " +
-            "Check the attack animation transition and required animation end event.",
+            $"{name}: Recovering stuck Attack action after {elapsed:0.00}s. " +
+            "The expected animation completion event was not received.",
             this);
+
+        // Use the normal interruption path so SquadCombat clears any committed
+        // melee target, projectile target/weapon, release timer, and other
+        // action-owned runtime state. Presentation receives CancelAttack too.
+        CancelCurrentAction();
+    }
+
+    float ResolveAttackActionFailsafeSeconds()
+    {
+        float failsafe = attackActionFailsafeSeconds;
+
+        // Ranged attacks deliberately hold before release. Never let the watchdog
+        // expire before the authored hold has had ample time to release and finish.
+        WeaponProfile weapon = ActiveWeaponProfile;
+        if (weapon != null && weapon.weaponKind == WeaponKind.Ranged)
+        {
+            failsafe = Mathf.Max(
+                failsafe,
+                weapon.animationRangedAttackHoldTime +
+                rangedAttackFailsafeGraceSeconds);
+        }
+
+        return failsafe;
     }
     
     #endregion

@@ -8,7 +8,7 @@ using UnityEngine.EventSystems;
  *                              If SelectableProxy present, route selection behavior to target selectable (used for soldiers in squad); 
  *
  * Drag Selecting an Object - "For drag select, your current system does not box-test colliders.
- *                              It checks the registered selectable object’s root screen position."
+ *                              It checks the registered selectable objectâ€™s root screen position."
  *
  * SelectionTarget - We are now using SelectionTarget script to route selection behavior to the correct ISelectable target,
  *                    Anything searching for ISelectable directly is DEPRECIATED
@@ -23,6 +23,10 @@ public class SelectionManager : MonoBehaviour
     [Header("Selection")]
     private LayerMask selectableLayers;
     [SerializeField] private float dragThreshold = 5f;
+
+    [Tooltip("Fallback world-space radius used when the exact selection ray misses a selectable collider.")]
+    [Min(0f)]
+    [SerializeField] private float selectionRayForgivenessRadius = 1.25f;
 
     [Header("Double Click")]
     [SerializeField] private float doubleClickTime = 0.3f;
@@ -533,10 +537,47 @@ public class SelectionManager : MonoBehaviour
 
         Ray ray = mainCamera.ScreenPointToRay(Input.mousePosition);
 
-        if (!Physics.Raycast(ray, out RaycastHit hit, Mathf.Infinity, selectableLayers))
+        // Exact hits remain authoritative so forgiving input never steals a click
+        // from the collider directly beneath the cursor.
+        if (Physics.Raycast(
+                ray,
+                out RaycastHit exactHit,
+                Mathf.Infinity,
+                selectableLayers) &&
+            TryResolveSelectable(exactHit.collider, out selectable))
+        {
+            return true;
+        }
+
+        float forgivenessRadius = Mathf.Max(0f, selectionRayForgivenessRadius);
+        if (forgivenessRadius <= 0f)
             return false;
 
-        return TryResolveSelectable(hit.collider, out selectable);
+        RaycastHit[] forgivingHits = Physics.SphereCastAll(
+            ray,
+            forgivenessRadius,
+            Mathf.Infinity,
+            selectableLayers);
+
+        if (forgivingHits == null || forgivingHits.Length == 0)
+            return false;
+
+        System.Array.Sort(
+            forgivingHits,
+            (left, right) => left.distance.CompareTo(right.distance));
+
+        for (int index = 0; index < forgivingHits.Length; index++)
+        {
+            if (TryResolveSelectable(
+                    forgivingHits[index].collider,
+                    out selectable))
+            {
+                return true;
+            }
+        }
+
+        selectable = null;
+        return false;
     }
 
     // bool TryResolveSelectable(Collider collider, out ISelectable selectable)

@@ -12,10 +12,18 @@ public class PlayerInputHandler : MonoBehaviour
     [Header("Input")]
     [SerializeField] private float dragThreshold = 30f;
 
+    [Tooltip("Fallback world-space radius used when right-click targeting narrowly misses an enemy squad collider.")]
+    [Min(0f)]
+    [SerializeField] private float attackTargetForgivenessRadius = 1.5f;
+
     [Header("Squad Multi-Move")]
-    [Tooltip("Empty lateral gap kept between the calculated formation boxes of neighboring squads.")]
+    [Tooltip("Empty lateral gap kept between the calculated formation boxes of neighboring squads in the same row.")]
     [Min(0f)]
     [SerializeField] private float multiSquadSpacing = 6f;
+
+    [Tooltip("Empty forward/back gap between frontline and support rows during mixed-squad drag deployment.")]
+    [Min(0f)]
+    [SerializeField] private float multiSquadRowSpacing = 6f;
 
     private Camera mainCamera;
 
@@ -243,7 +251,9 @@ public class PlayerInputHandler : MonoBehaviour
         if (squads.Count == 0)
             return;
 
-        SquadController enemySquad = ResolveEnemySquadFromHit(squads[0], hit);
+        Ray targetRay = mainCamera.ScreenPointToRay(Input.mousePosition);
+        SquadController enemySquad =
+            ResolveEnemySquadUnderMouse(squads[0], targetRay);
 
         if (enemySquad != null)
         {
@@ -389,10 +399,17 @@ public class PlayerInputHandler : MonoBehaviour
 
     SquadController ResolveEnemySquadFromHit(SquadController source, RaycastHit hit)
     {
-        if (source == null || hit.collider == null)
+        return ResolveEnemySquadFromCollider(source, hit.collider);
+    }
+
+    SquadController ResolveEnemySquadFromCollider(
+        SquadController source,
+        Collider hitCollider)
+    {
+        if (source == null || hitCollider == null)
             return null;
 
-        SelectionTarget proxy = hit.collider.GetComponentInParent<SelectionTarget>();
+        SelectionTarget proxy = hitCollider.GetComponentInParent<SelectionTarget>();
 
         if (proxy != null &&
             proxy.TryGetTarget(out ISelectable selectable) &&
@@ -402,10 +419,65 @@ public class PlayerInputHandler : MonoBehaviour
             return squad;
         }
 
-        SquadController directSquad = hit.collider.GetComponentInParent<SquadController>();
+        SquadController directSquad =
+            hitCollider.GetComponentInParent<SquadController>();
 
         if (directSquad != null && IsEnemy(source, directSquad))
             return directSquad;
+
+        return null;
+    }
+
+    SquadController ResolveEnemySquadUnderMouse(
+        SquadController source,
+        Ray ray)
+    {
+        if (source == null)
+            return null;
+
+        LayerMask selectableMask = GameLayers.Instance != null
+            ? GameLayers.Instance.SelectableLayers
+            : Physics.DefaultRaycastLayers;
+
+        // Preserve exact-hit priority.
+        if (Physics.Raycast(
+                ray,
+                out RaycastHit exactHit,
+                Mathf.Infinity,
+                selectableMask))
+        {
+            SquadController exactTarget =
+                ResolveEnemySquadFromHit(source, exactHit);
+
+            if (exactTarget != null)
+                return exactTarget;
+        }
+
+        float forgivenessRadius = Mathf.Max(0f, attackTargetForgivenessRadius);
+        if (forgivenessRadius <= 0f)
+            return null;
+
+        RaycastHit[] hits = Physics.SphereCastAll(
+            ray,
+            forgivenessRadius,
+            Mathf.Infinity,
+            selectableMask);
+
+        if (hits == null || hits.Length == 0)
+            return null;
+
+        System.Array.Sort(
+            hits,
+            (left, right) => left.distance.CompareTo(right.distance));
+
+        for (int index = 0; index < hits.Length; index++)
+        {
+            SquadController target =
+                ResolveEnemySquadFromCollider(source, hits[index].collider);
+
+            if (target != null)
+                return target;
+        }
 
         return null;
     }
@@ -785,40 +857,175 @@ public class PlayerInputHandler : MonoBehaviour
         facing.Normalize();
 
         Vector3 right = Calc.Perpendicular(facing);
+
         List<FormationBounds> formationBounds =
             new List<FormationBounds>(squads.Count);
 
-        float totalGroupWidth = 0f;
+        List<int> frontlineSquadIndices = new List<int>();
+        List<int> supportSquadIndices = new List<int>();
 
         for (int i = 0; i < squads.Count; i++)
         {
-            FormationBounds bounds = squads[i] != null
-                ? squads[i].Formation.GetFormationBounds(requestedFormationWidth)
-                : FormationBounds.Empty;
+            SquadController squad = squads[i];
+
+            FormationBounds bounds =
+                squad != null && squad.Formation != null
+                    ? squad.Formation.GetFormationBounds(requestedFormationWidth)
+                    : FormationBounds.Empty;
 
             formationBounds.Add(bounds);
-            totalGroupWidth += bounds.width;
+            offsets.Add(Vector3.zero);
+
+            if (UsesSupportRowForGroupMove(squad))
+                supportSquadIndices.Add(i);
+            else
+                frontlineSquadIndices.Add(i);
         }
 
-        totalGroupWidth +=
-            Mathf.Max(0, squads.Count - 1) *
+        // Preserve the old single-row behavior unless the selection actually contains
+        // both frontline and support squads. Ranged-only and siege-only selections
+        // therefore remain one centered row rather than being arbitrarily pushed back.
+        if (frontlineSquadIndices.Count == 0 ||
+            supportSquadIndices.Count == 0)
+        {
+            List<int> singleRowIndices =
+                frontlineSquadIndices.Count > 0
+                    ? frontlineSquadIndices
+                    : supportSquadIndices;
+
+            AssignSquadRowOffsets(
+                singleRowIndices,
+                formationBounds,
+                right,
+                Vector3.zero,
+                offsets);
+
+            return offsets;
+        }
+
+        float frontlineDepth =
+            GetMaximumRowDepth(frontlineSquadIndices, formationBounds);
+
+        float supportDepth =
+            GetMaximumRowDepth(supportSquadIndices, formationBounds);
+
+        float rowSpacing = Mathf.Max(0f, multiSquadRowSpacing);
+        float totalLayoutDepth =
+            frontlineDepth +
+            rowSpacing +
+            supportDepth;
+
+        // Center the complete two-row layout around the player's drag destination.
+        // This keeps the requested destination as the group center while ensuring the
+        // support row sits fully behind the frontline row with the authored gap.
+        float frontlineForwardOffset =
+            totalLayoutDepth * 0.5f -
+            frontlineDepth * 0.5f;
+
+        float supportForwardOffset =
+            -totalLayoutDepth * 0.5f +
+            supportDepth * 0.5f;
+
+        AssignSquadRowOffsets(
+            frontlineSquadIndices,
+            formationBounds,
+            right,
+            facing * frontlineForwardOffset,
+            offsets);
+
+        AssignSquadRowOffsets(
+            supportSquadIndices,
+            formationBounds,
+            right,
+            facing * supportForwardOffset,
+            offsets);
+
+        return offsets;
+    }
+
+    bool UsesSupportRowForGroupMove(SquadController squad)
+    {
+        if (squad == null)
+            return false;
+
+        return squad.Category == SquadCategory.Ranged ||
+               squad.Category == SquadCategory.Siege;
+    }
+
+    void AssignSquadRowOffsets(
+        List<int> squadIndices,
+        List<FormationBounds> formationBounds,
+        Vector3 right,
+        Vector3 rowForwardOffset,
+        List<Vector3> offsets)
+    {
+        if (squadIndices == null || squadIndices.Count == 0)
+            return;
+
+        float rowWidth = 0f;
+
+        for (int i = 0; i < squadIndices.Count; i++)
+        {
+            int squadIndex = squadIndices[i];
+
+            if (squadIndex < 0 || squadIndex >= formationBounds.Count)
+                continue;
+
+            rowWidth += formationBounds[squadIndex].width;
+        }
+
+        rowWidth +=
+            Mathf.Max(0, squadIndices.Count - 1) *
             Mathf.Max(0f, multiSquadSpacing);
 
-        float layoutCursor = -totalGroupWidth * 0.5f;
+        float layoutCursor = -rowWidth * 0.5f;
 
-        for (int i = 0; i < squads.Count; i++)
+        for (int i = 0; i < squadIndices.Count; i++)
         {
-            FormationBounds bounds = formationBounds[i];
+            int squadIndex = squadIndices[i];
+
+            if (squadIndex < 0 ||
+                squadIndex >= formationBounds.Count ||
+                squadIndex >= offsets.Count)
+            {
+                continue;
+            }
+
+            FormationBounds bounds = formationBounds[squadIndex];
             float squadCenter = layoutCursor + bounds.HalfWidth;
 
-            offsets.Add(right * squadCenter);
+            offsets[squadIndex] =
+                right * squadCenter +
+                rowForwardOffset;
 
             layoutCursor +=
                 bounds.width +
                 Mathf.Max(0f, multiSquadSpacing);
         }
+    }
 
-        return offsets;
+    float GetMaximumRowDepth(
+        List<int> squadIndices,
+        List<FormationBounds> formationBounds)
+    {
+        float maximumDepth = 0f;
+
+        if (squadIndices == null)
+            return maximumDepth;
+
+        for (int i = 0; i < squadIndices.Count; i++)
+        {
+            int squadIndex = squadIndices[i];
+
+            if (squadIndex < 0 || squadIndex >= formationBounds.Count)
+                continue;
+
+            maximumDepth = Mathf.Max(
+                maximumDepth,
+                formationBounds[squadIndex].depth);
+        }
+
+        return maximumDepth;
     }
 
 }
