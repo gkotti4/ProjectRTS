@@ -1,5 +1,6 @@
 # Ignore everything
 *
+*.meta
 
 # Except Assets/Scripts
 !Assets/
