@@ -41,6 +41,12 @@ public partial class SquadCombat : MonoBehaviour
     private SquadCombatExecutionMode currentCombatExecutionMode = SquadCombatExecutionMode.Formed;
     private SquadEngagementReason currentEngagementType = SquadEngagementReason.None;
 
+    // Passive stance engagements remember where the squad was guarding before it
+    // autonomously left position. Explicit player attack orders never use this home.
+    private bool autoEngagementHasGuardPosition = false;
+    private Vector3 autoEngagementGuardPosition = Vector3.zero;
+    private Vector3 autoEngagementGuardFacing = Vector3.forward;
+
     // -----------------------------------------------------------------------------
     // Runtime Timers
     // -----------------------------------------------------------------------------
@@ -225,6 +231,9 @@ public partial class SquadCombat : MonoBehaviour
         if (!CanAttack(target))
             return;
 
+        if (IsAutonomousStanceEngagement(engagementType))
+            CaptureAutoEngagementGuardPosition();
+
         targetSquad = target;
         ResetActiveCombatModeToAuthoredDefaults();
         currentEngagementType = engagementType;
@@ -265,6 +274,8 @@ public partial class SquadCombat : MonoBehaviour
         currentEngagementType = squad != null && squad.Stance == SquadStance.Hold
             ? SquadEngagementReason.DefensiveHold
             : SquadEngagementReason.PassiveContact;
+
+        CaptureAutoEngagementGuardPosition();
 
         ClearFormedCombatRuntimeState(clearAttackTimers: false);
 
@@ -338,7 +349,13 @@ public partial class SquadCombat : MonoBehaviour
 
         if (!CanAttack(targetSquad))
         {
-            EndCombatAndReform();
+            EndCurrentEngagement();
+            return;
+        }
+
+        if (HasExceededAutoEngagementPursuitLeash())
+        {
+            ReturnToAutoEngagementGuardPosition();
             return;
         }
 
@@ -621,7 +638,9 @@ public partial class SquadCombat : MonoBehaviour
             SquadEngagementReason scanEngagementType =
                 squad != null && squad.State == SquadState.AttackMoving
                     ? SquadEngagementReason.AttackMoveContact
-                    : SquadEngagementReason.PassiveContact;
+                    : squad != null && squad.Stance == SquadStance.Hold
+                        ? SquadEngagementReason.DefensiveHold
+                        : SquadEngagementReason.PassiveContact;
 
             OrderAttack(target, scanEngagementType);
         }
@@ -1569,8 +1588,22 @@ public partial class SquadCombat : MonoBehaviour
             facing);
     }
 
+    void EndCurrentEngagement()
+    {
+        if (IsAutonomousStanceEngagement(currentEngagementType) &&
+            autoEngagementHasGuardPosition)
+        {
+            ReturnToAutoEngagementGuardPosition();
+            return;
+        }
+
+        EndCombatAndReform();
+    }
+
     void EndCombatAndReform()
     {
+        autoEngagementHasGuardPosition = false;
+
         ClearTargets();
 
         approachRefreshTimer = 0f;
@@ -1586,6 +1619,104 @@ public partial class SquadCombat : MonoBehaviour
             movement.BeginReform(recenterFromSoldiers: true);
 
         squad.SetState(SquadState.Reforming);
+    }
+
+    void CaptureAutoEngagementGuardPosition()
+    {
+        if (squad == null || autoEngagementHasGuardPosition)
+            return;
+
+        autoEngagementGuardPosition = squad.transform.position;
+
+        Vector3 facing = movement != null
+            ? movement.DesiredFacing
+            : squad.transform.forward;
+
+        facing.y = 0f;
+
+        if (facing.sqrMagnitude <= 0.0001f)
+            facing = Vector3.forward;
+
+        autoEngagementGuardFacing = facing.normalized;
+        autoEngagementHasGuardPosition = true;
+    }
+
+    bool IsAutonomousStanceEngagement(SquadEngagementReason engagementType)
+    {
+        return engagementType == SquadEngagementReason.PassiveContact ||
+               engagementType == SquadEngagementReason.DefensiveHold;
+    }
+
+    float GetAutoEngagementPursuitLeashRange()
+    {
+        if (squad == null || squadCombatProfile == null)
+            return 0f;
+
+        return squad.Stance == SquadStance.Hold
+            ? Mathf.Max(0f, squadCombatProfile.holdStancePursuitLeashRange)
+            : Mathf.Max(0f, squadCombatProfile.engageStancePursuitLeashRange);
+    }
+
+    bool HasExceededAutoEngagementPursuitLeash()
+    {
+        if (!autoEngagementHasGuardPosition ||
+            !IsAutonomousStanceEngagement(currentEngagementType) ||
+            squad == null)
+        {
+            return false;
+        }
+
+        float leashRange = GetAutoEngagementPursuitLeashRange();
+
+        Vector3 currentPosition =
+            TryGetLivingSoldierCenter(roster, out Vector3 livingCenter)
+                ? livingCenter
+                : squad.transform.position;
+
+        Vector3 offset = currentPosition - autoEngagementGuardPosition;
+        offset.y = 0f;
+
+        return offset.sqrMagnitude > leashRange * leashRange;
+    }
+
+    void ReturnToAutoEngagementGuardPosition()
+    {
+        if (!autoEngagementHasGuardPosition)
+        {
+            EndCombatAndReform();
+            return;
+        }
+
+        Vector3 guardPosition = autoEngagementGuardPosition;
+        Vector3 guardFacing = autoEngagementGuardFacing;
+
+        autoEngagementHasGuardPosition = false;
+
+        ClearTargets();
+
+        approachRefreshTimer = 0f;
+        scanTimer = 0f;
+
+        if (squad == null ||
+            roster == null ||
+            !roster.HasLivingSoldiers ||
+            movement == null)
+        {
+            return;
+        }
+
+        movement.SyncRootToLivingSoldierCenter();
+
+        if (formation != null)
+            formation.Rebuild();
+
+        movement.OrderMove(
+            guardPosition,
+            guardFacing);
+
+        // Moving does not auto-scan, so the squad gets an uninterrupted trip home.
+        // Normal arrival/reform then returns it to Idle and stance scanning resumes.
+        squad.SetState(SquadState.Moving);
     }
 
     #endregion
@@ -1903,5 +2034,3 @@ public partial class SquadCombat : MonoBehaviour
 
     #endregion
 }
-
-

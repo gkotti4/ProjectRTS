@@ -28,6 +28,12 @@ public class SquadCombatProfile : ScriptableObject
     [Tooltip("How far this squad scans for enemy targets while in Hold stance.")]
     [Min(0f)] public float holdStanceAutoTargetScanRange = 1f;
 
+    [Tooltip("Maximum distance an automatically engaged squad may pursue away from its remembered guard position while in Engage stance.")]
+    [Min(0f)] public float engageStancePursuitLeashRange = 14f;
+
+    [Tooltip("Maximum distance an automatically engaged squad may pursue away from its remembered guard position while in Hold stance.")]
+    [Min(0f)] public float holdStancePursuitLeashRange = 2f;
+
 
     [Header("Approach And Combat Exit")]
     [Tooltip("Default distance at which this squad considers itself close enough to begin combat.")]
@@ -513,6 +519,8 @@ public class SquadCombatProfile : ScriptableObject
         autoTargetScanInterval = Mathf.Max(0.01f, autoTargetScanInterval);
         engageStanceAutoTargetScanRange = Mathf.Max(0f, engageStanceAutoTargetScanRange);
         holdStanceAutoTargetScanRange = Mathf.Max(0f, holdStanceAutoTargetScanRange);
+        engageStancePursuitLeashRange = Mathf.Max(0f, engageStancePursuitLeashRange);
+        holdStancePursuitLeashRange = Mathf.Max(0f, holdStancePursuitLeashRange);
 
         defaultCombatStartRange = Mathf.Max(0f, defaultCombatStartRange);
         defaultCombatBreakRange = Mathf.Max(defaultCombatStartRange, defaultCombatBreakRange);
@@ -606,6 +614,3 @@ public class SquadCombatProfile : ScriptableObject
         attackerCombatLockTimeMax = Mathf.Max(attackerCombatLockTimeMin, attackerCombatLockTimeMax);
     }
 }
-
-
-

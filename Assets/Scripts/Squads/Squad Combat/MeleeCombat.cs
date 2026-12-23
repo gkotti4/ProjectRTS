@@ -92,7 +92,7 @@ public partial class SquadCombat
             targetSquad == null ||
             targetSquad.Roster == null)
         {
-            EndCombatAndReform();
+            EndCurrentEngagement();
             return;
         }
 
@@ -100,6 +100,12 @@ public partial class SquadCombat
         // anchor. Keep the squad root/banner locked to the living body center so
         // later movement/reform orders never inherit a stale combat anchor.
         movement?.SyncRootToLivingSoldierCenter();
+
+        if (HasExceededAutoEngagementPursuitLeash())
+        {
+            ReturnToAutoEngagementGuardPosition();
+            return;
+        }
 
         // Avoidance gets first refusal while the squad still has ammunition. This is
         // intentionally a simple one-step retreat, not full skirmisher AI.
@@ -114,7 +120,7 @@ public partial class SquadCombat
         {
             if (!TrySwitchPrimaryCombatTarget())
             {
-                EndCombatAndReform();
+                EndCurrentEngagement();
                 return;
             }
 
@@ -133,7 +139,7 @@ public partial class SquadCombat
 
             if (!TrySwitchPrimaryCombatTarget())
             {
-                EndCombatAndReform();
+                EndCurrentEngagement();
                 return;
             }
 
@@ -1800,5 +1806,3 @@ public partial class SquadCombat
 
     #endregion
 }
-
-
