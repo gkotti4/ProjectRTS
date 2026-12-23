@@ -260,6 +260,10 @@ public class PlayerInputHandler : MonoBehaviour
             foreach (SquadController squad in squads)
                 squad.OrderAttack(enemySquad, queueCommand);
 
+            OrderFeedbackVisualizer.ShowAttackOrder(
+                squads,
+                enemySquad);
+
             return;
         }
 
@@ -315,14 +319,27 @@ public class PlayerInputHandler : MonoBehaviour
             facing,
             width);
 
+        List<Vector3> orderedDestinations =
+            new List<Vector3>(orderedSquads.Count);
+
         for (int i = 0; i < orderedSquads.Count; i++)
         {
+            Vector3 squadDestination =
+                destination + squadOffsets[i];
+
+            orderedDestinations.Add(squadDestination);
+
             orderedSquads[i].OrderMove(
-                destination + squadOffsets[i],
+                squadDestination,
                 facing,
                 width,
                 queueCommand);
         }
+
+        OrderFeedbackVisualizer.ShowMoveOrder(
+            orderedSquads,
+            orderedDestinations,
+            destination);
     }
 
     void UpdateSquadDragPreview()
@@ -387,14 +404,27 @@ public class PlayerInputHandler : MonoBehaviour
             orderedSquads,
             groupFacing);
 
+        List<Vector3> orderedDestinations =
+            new List<Vector3>(orderedSquads.Count);
+
         for (int i = 0; i < orderedSquads.Count; i++)
         {
+            Vector3 squadDestination =
+                point + squadOffsets[i];
+
+            orderedDestinations.Add(squadDestination);
+
             orderedSquads[i].OrderMove(
-                point + squadOffsets[i],
+                squadDestination,
                 groupFacing,
                 -1f,
                 queueCommand);
         }
+
+        OrderFeedbackVisualizer.ShowMoveOrder(
+            orderedSquads,
+            orderedDestinations,
+            point);
     }
 
     SquadController ResolveEnemySquadFromHit(SquadController source, RaycastHit hit)
