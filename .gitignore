@@ -1,6 +1,5 @@
 # Ignore everything
 *
-*.meta
 
 # Except Assets/Scripts
 !Assets/
@@ -13,3 +12,5 @@
 
 # Except this gitignore
 !.gitignore
+
+*.meta
