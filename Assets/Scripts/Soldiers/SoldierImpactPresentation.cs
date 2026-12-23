@@ -33,6 +33,30 @@ public class SoldierImpactPresentation : MonoBehaviour
 
     #endregion
 
+    #region Damage Pulse Tuning
+
+    [Header("Damage Pulse")]
+    [Tooltip("Enables a short visual-only scale pulse whenever this living soldier takes real damage.")]
+    [SerializeField] private bool damagePulseEnabled = true;
+
+    [Tooltip("Peak multiplicative scale applied to the visual root at the start of a damage pulse.")]
+    [Min(1f)]
+    [SerializeField] private float damagePulsePeakScale = 1.06f;
+
+    [Tooltip("How quickly the visual root settles back to its authored scale after taking damage.")]
+    [Min(0.01f)]
+    [SerializeField] private float damagePulseDuration = 0.12f;
+
+    [Tooltip("Additional pulse strength granted by larger hits. Kept intentionally small so normal combat does not become visually noisy.")]
+    [Min(0f)]
+    [SerializeField] private float damagePulsePerDamage = 0.0025f;
+
+    [Tooltip("Maximum scale multiplier after damage-based pulse strength is added.")]
+    [Min(1f)]
+    [SerializeField] private float damagePulseMaximumScale = 1.12f;
+
+    #endregion
+
     #region Runtime Launch State
 
     private Vector3 impactVisualBaseLocalPosition;
@@ -45,6 +69,11 @@ public class SoldierImpactPresentation : MonoBehaviour
     private float impactLaunchHeight = 0f;
     private float impactLaunchRotationDegrees = 0f;
     private Vector3 impactLaunchDirectionWorld = Vector3.forward;
+
+    private Vector3 impactVisualBaseLocalScale = Vector3.one;
+    private bool damagePulseActive = false;
+    private float damagePulseElapsed = 0f;
+    private float damagePulseResolvedPeakScale = 1f;
 
     public bool IsLaunchActive => impactLaunchActive;
 
@@ -61,17 +90,58 @@ public class SoldierImpactPresentation : MonoBehaviour
     void Update()
     {
         TickLaunchPresentation();
+        TickDamagePulse();
     }
 
     void OnDisable()
     {
         ResetVisualTransform();
         impactLaunchActive = false;
+        damagePulseActive = false;
+    }
+
+    void OnValidate()
+    {
+        damagePulsePeakScale = Mathf.Max(1f, damagePulsePeakScale);
+        damagePulseDuration = Mathf.Max(0.01f, damagePulseDuration);
+        damagePulsePerDamage = Mathf.Max(0f, damagePulsePerDamage);
+        damagePulseMaximumScale = Mathf.Max(
+            damagePulsePeakScale,
+            damagePulseMaximumScale);
     }
 
     #endregion
 
     #region Public API
+
+    /// <summary>
+    /// Plays a tiny visual-only punch when real damage lands.
+    /// This intentionally does not trigger gameplay HitReact or movement locks.
+    /// </summary>
+    public bool PlayDamagePulse(int appliedDamage)
+    {
+        if (!damagePulseEnabled ||
+            impactVisualRoot == null ||
+            soldierController == null ||
+            appliedDamage <= 0)
+        {
+            return false;
+        }
+
+        float resolvedPeakScale =
+            damagePulsePeakScale +
+            Mathf.Max(0, appliedDamage - 1) *
+            damagePulsePerDamage;
+
+        damagePulseResolvedPeakScale = Mathf.Clamp(
+            resolvedPeakScale,
+            1f,
+            Mathf.Max(1f, damagePulseMaximumScale));
+
+        damagePulseElapsed = 0f;
+        damagePulseActive = true;
+        return true;
+    }
 
     /// <summary>
     /// Plays a temporary visual launch while the gameplay root remains grounded.
@@ -197,6 +267,40 @@ public class SoldierImpactPresentation : MonoBehaviour
             EndLaunchPresentation();
     }
 
+    void TickDamagePulse()
+    {
+        if (!damagePulseActive || impactVisualRoot == null)
+            return;
+
+        damagePulseElapsed += Time.deltaTime;
+
+        float normalizedTime = Mathf.Clamp01(
+            damagePulseElapsed / Mathf.Max(0.01f, damagePulseDuration));
+
+        // Fast punch, smooth settle. Squared falloff makes the hit read immediately
+        // without leaving the soldier visibly enlarged.
+        float pulseStrength = 1f - normalizedTime;
+        pulseStrength *= pulseStrength;
+
+        float currentScaleMultiplier = Mathf.Lerp(
+            1f,
+            damagePulseResolvedPeakScale,
+            pulseStrength);
+
+        impactVisualRoot.localScale =
+            impactVisualBaseLocalScale * currentScaleMultiplier;
+
+        if (normalizedTime >= 1f)
+        {
+            impactVisualRoot.localScale =
+                impactVisualBaseLocalScale;
+
+            damagePulseActive = false;
+            damagePulseElapsed = 0f;
+            damagePulseResolvedPeakScale = 1f;
+        }
+    }
+
     void EndLaunchPresentation()
     {
         ResetVisualTransform();
@@ -215,6 +319,7 @@ public class SoldierImpactPresentation : MonoBehaviour
 
         impactVisualBaseLocalPosition = impactVisualRoot.localPosition;
         impactVisualBaseLocalRotation = impactVisualRoot.localRotation;
+        impactVisualBaseLocalScale = impactVisualRoot.localScale;
         impactVisualBaseCaptured = true;
     }
 
@@ -225,6 +330,7 @@ public class SoldierImpactPresentation : MonoBehaviour
 
         impactVisualRoot.localPosition = impactVisualBaseLocalPosition;
         impactVisualRoot.localRotation = impactVisualBaseLocalRotation;
+        impactVisualRoot.localScale = impactVisualBaseLocalScale;
     }
 
     #endregion

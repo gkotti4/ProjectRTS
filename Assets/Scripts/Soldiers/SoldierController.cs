@@ -175,7 +175,10 @@ public class SoldierController : MonoBehaviour
     void OnDestroy()
     {
         if (Health != null)
+        {
+            Health.OnDamaged -= HandleDamaged;
             Health.OnDied -= HandleDeath;
+        }
     }
 
     #endregion
@@ -205,6 +208,10 @@ public class SoldierController : MonoBehaviour
         
         Combat.Initialize(this);
 
+        Health.OnDamaged -= HandleDamaged;
+        Health.OnDamaged += HandleDamaged;
+
+        Health.OnDied -= HandleDeath;
         Health.OnDied += HandleDeath;
 
         EnsureSelectableTarget();
@@ -550,6 +557,16 @@ public class SoldierController : MonoBehaviour
     #endregion
 
     #region Health / Death
+
+    void HandleDamaged(
+        SoldierHealth health,
+        int appliedDamage)
+    {
+        if (appliedDamage <= 0)
+            return;
+
+        ImpactPresentation?.PlayDamagePulse(appliedDamage);
+    }
 
     void HandleDeath(SoldierHealth health)
     {

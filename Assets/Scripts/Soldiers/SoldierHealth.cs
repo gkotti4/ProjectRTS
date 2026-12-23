@@ -15,6 +15,7 @@ using UnityEngine;
 public class SoldierHealth : MonoBehaviour
 {
     public event Action<SoldierHealth> OnHealthChanged;
+    public event Action<SoldierHealth, int> OnDamaged;
     public event Action<SoldierHealth> OnDied;
 
     private int currentHealth;
@@ -76,6 +77,7 @@ public class SoldierHealth : MonoBehaviour
         currentHealth -= appliedDamage;
 
         OnHealthChanged?.Invoke(this);
+        OnDamaged?.Invoke(this, appliedDamage);
 
         if (currentHealth <= 0)
             Die();
