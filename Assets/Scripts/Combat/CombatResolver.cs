@@ -72,6 +72,22 @@ public static class CombatResolver
             attacker.armorPiercingDamage);
     }
 
+    /// <summary>Determines whether a physical projectile is aimed accurately at launch.</summary>
+    public static bool RollRangedAccuracy(RangedCombatStats attacker, CombatDefenseStats defender)
+    {
+        return Random.value <= CalculateOpposedChance(attacker.rangedAccuracy, defender.missileDefense);
+    }
+
+    /// <summary>Resolves the actual struck soldier's missile block without a second accuracy roll.</summary>
+    public static DamageResult ResolveRangedContact(RangedCombatStats attacker,
+        CombatDefenseStats defender, bool allowBlock = true)
+    {
+        if (allowBlock && Random.value < Mathf.Clamp01(defender.missileBlockChance))
+            return DamageResult.Miss;
+
+        return BuildDamageResult(attacker.missileDamage, attacker.armorPiercingDamage);
+    }
+
     /// <summary>Shared health and damage telemetry pathway for every combat delivery.</summary>
     public static int ApplyDamage(SoldierController source, SoldierController target,
         int normalDamage, int armorPiercingDamage, bool hitReact = false)
