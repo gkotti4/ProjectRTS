@@ -38,31 +38,8 @@ public partial class SquadCombat
     private float rangedInitialFireSettleTimer = 0f;
     private bool rangedSetupRequired = false;
     private bool rangedSetupInitialized = false;
-    
-    private readonly Dictionary<SoldierController, SoldierController> rangedPendingProjectileTargets =
-        new Dictionary<SoldierController, SoldierController>();
 
-    private readonly Dictionary<SoldierController, WeaponProfile> rangedPendingProjectileWeapons =
-        new Dictionary<SoldierController, WeaponProfile>();
-
-    void TickRangedCombat()
-    {
-        switch (currentCombatExecutionMode)
-        {
-            case SquadCombatExecutionMode.Formed:
-                TickFormedCombat();
-                return;
-
-            // Loose and Skirmish are intentionally real authored modes already,
-            // but their executors are not implemented yet. Preserve current
-            // gameplay by falling back to the stable Formed path for now.
-            case SquadCombatExecutionMode.Loose:
-            case SquadCombatExecutionMode.Skirmish:
-            default:
-                TickFormedCombat();
-                return;
-        }
-    }
+    void TickRangedCombat() => TickFormedCombat();
 
     // -----------------------------------------------------------------------------
     // Public Ranged Access
@@ -228,13 +205,12 @@ public partial class SquadCombat
     {
         if (attacker == null ||
             attacker.ActionState != SoldierActionState.Attack ||
-            !rangedPendingProjectileTargets.TryGetValue(
-                attacker,
-                out SoldierController pendingTarget))
+            attacker.Combat.PendingTarget == null || !attacker.IsUsingRangedWeapon)
         {
             return false;
         }
 
+        SoldierController pendingTarget = attacker.Combat.PendingTarget;
         bool targetIsValid =
             pendingTarget != null &&
             pendingTarget.IsAlive &&
@@ -269,17 +245,7 @@ public partial class SquadCombat
         attacker.CancelCurrentAction();
         return true;
     }
-    void BeginRangedAttack(
-        SoldierController attacker,
-        SoldierController target,
-        WeaponProfile weaponProfile)
-    {
-        if (attacker == null || target == null)
-            return;
 
-        rangedPendingProjectileTargets[attacker] = target;
-        rangedPendingProjectileWeapons[attacker] = weaponProfile;
-    }
     void ResolveRangedHit(
         SoldierController attacker,
         SoldierController target,
@@ -299,92 +265,44 @@ public partial class SquadCombat
         if (!damageResult.didHit)
             return;
 
-        int appliedDamage = target.Health.TakeDamage(
-            damageResult.normalDamage,
-            damageResult.armorPiercingDamage);
-
-        if (appliedDamage > 0)
-            GameEvents.CombatDamageDealt(attacker, target, appliedDamage);
-
-        if (target.IsAlive)
-            target.TryBeginAction(SoldierActionState.HitReact);
+        CombatResolver.ApplyDamage(attacker, target, damageResult.normalDamage, damageResult.armorPiercingDamage, hitReact: true);
     }
-    public void ResolveSoldierProjectileRelease(SoldierController attacker)
+    internal void ReleaseCommittedProjectile(SoldierController attacker, SoldierController target,
+        WeaponProfile weaponProfile, RangedCombatStats rangedStats)
     {
-        if (attacker == null || !attacker.IsAlive || attacker.ActionState != SoldierActionState.Attack || !attacker.IsUsingRangedWeapon)
+        if (attacker == null || !attacker.IsAlive || !attacker.IsUsingRangedWeapon ||
+            weaponProfile == null || attacker.ActiveWeaponProfile != weaponProfile ||
+            !IsValidFormedTarget(target))
+            return;
+        Vector3 offset = target.transform.position - attacker.transform.position;
+        offset.y = 0f;
+        if (offset.sqrMagnitude > rangedStats.attackRange * rangedStats.attackRange ||
+            !IsTargetSquadWithinRangedFiringArc(rangedStats.attackRangeArc))
             return;
 
-        if (!rangedPendingProjectileTargets.TryGetValue(
-                attacker,
-                out SoldierController target))
-        {
-            return;
-        }
-
-        if (!rangedPendingProjectileWeapons.TryGetValue(
-                attacker,
-                out WeaponProfile weaponProfile))
-        {
-            ClearPendingProjectile(attacker);
-            return;
-        }
-
-        ClearPendingProjectile(attacker);
-
-        if (target == null || !target.IsAlive)
-            return;
-
-        if (weaponProfile == null || attacker.ActiveWeaponProfile != weaponProfile)
-            return;
-
-        if (!TryConsumeRangedAmmunition())
-            return;
-
-        RangedCombatStats rangedStats = attacker.Stats != null ? attacker.Stats.ranged : weaponProfile.ranged;
         if (rangedStats.projectilePrefab == null)
         {
-            ResolveRangedHit(attacker, target, rangedStats);
+            if (TryConsumeRangedAmmunition()) ResolveRangedHit(attacker, target, rangedStats);
             return;
         }
 
-        Transform attackOrigin = attacker.AttackOrigin;
-        Vector3 spawnPosition = attackOrigin != null
-            ? attackOrigin.position
-            : attacker.transform.position;
-
-        Quaternion spawnRotation = attackOrigin != null
-            ? attackOrigin.rotation
-            : attacker.transform.rotation;
-
-        GameObject projectileObject = Instantiate(
-            rangedStats.projectilePrefab,
-            spawnPosition,
-            spawnRotation);
-
-        ProjectileController projectile =
-            projectileObject.GetComponent<ProjectileController>();
-
+        Transform origin = attacker.AttackOrigin;
+        GameObject projectileObject = Instantiate(rangedStats.projectilePrefab, origin.position, origin.rotation);
+        ProjectileController projectile = projectileObject.GetComponent<ProjectileController>();
         if (projectile == null)
         {
-            Debug.LogWarning(
-                $"{name}: Ranged projectile prefab has no ProjectileController.",
-                projectileObject);
+            Debug.LogError($"{name}: Ranged projectile prefab has no ProjectileController.", projectileObject);
+            Destroy(projectileObject);
             return;
         }
-
-        projectile.Initialize(
-            attacker,
-            target,
-            weaponProfile);
-    }
-    void ClearPendingProjectile(SoldierController soldier)
-    {
-        if (soldier == null)
+        if (!TryConsumeRangedAmmunition())
+        {
+            Destroy(projectileObject);
             return;
-
-        rangedPendingProjectileTargets.Remove(soldier);
-        rangedPendingProjectileWeapons.Remove(soldier);
+        }
+        projectile.Initialize(attacker, target, rangedStats);
     }
+
     bool IsAuthoredRangedCombat()
     {
         return ResolveCombatStyle() == SquadCombatStyle.Ranged;
@@ -433,16 +351,18 @@ public partial class SquadCombat
     }
     float GetSquadWeaponAttackRange()
     {
+        if (roster != null)
+            foreach (SoldierController soldier in roster.Soldiers)
+                if (soldier != null && soldier.IsAlive && soldier.Stats != null)
+                {
+                    if (IsRangedCombat() && soldier.HasRangedWeapon)
+                        return Mathf.Max(0.1f, soldier.Stats.ranged.attackRange);
+                    if (!IsRangedCombat() && soldier.HasMeleeWeapon)
+                        return Mathf.Max(0.1f, soldier.Stats.melee.attackRange);
+                }
         WeaponProfile weaponProfile = GetSquadWeaponProfile();
-
-        if (weaponProfile == null)
-            return squadCombatProfile != null
-                ? squadCombatProfile.fallbackMeleeAttackRange
-                : 1.5f;
-
-        return weaponProfile.weaponKind == WeaponKind.Ranged
-            ? Mathf.Max(0.1f, weaponProfile.ranged.attackRange)
-            : Mathf.Max(0.1f, weaponProfile.melee.attackRange);
+        return weaponProfile == null ? squadCombatProfile.fallbackMeleeAttackRange
+            : Mathf.Max(0.1f, weaponProfile.weaponKind == WeaponKind.Ranged ? weaponProfile.ranged.attackRange : weaponProfile.melee.attackRange);
     }
     WeaponProfile GetSquadWeaponProfile()
     {
@@ -483,7 +403,7 @@ public partial class SquadCombat
         }
 
         currentRangedAmmunition = Mathf.Clamp(
-            previousCurrent,
+            previousCurrent + maximumRangedAmmunition - previousMaximum,
             0,
             maximumRangedAmmunition);
     }
@@ -492,18 +412,13 @@ public partial class SquadCombat
         if (!IsAuthoredRangedCombat() || rangedAmmunitionStartingSoldierCount <= 0)
             return 0;
 
-        WeaponProfile rangedWeapon = GetSquadRangedWeaponProfile();
-
-        if (rangedWeapon == null)
-            return 0;
-
-        int ammunitionPerSoldier = rangedWeapon.ranged.ammunition;
+        int ammunitionPerSoldier = 0;
 
         if (roster != null)
         {
             foreach (SoldierController soldier in roster.Soldiers)
             {
-                if (soldier == null || !soldier.HasRangedWeapon || soldier.Stats == null)
+                if (soldier == null || !soldier.IsAlive || !soldier.HasRangedWeapon || soldier.Stats == null)
                     continue;
 
                 ammunitionPerSoldier = soldier.Stats.ranged.ammunition;
@@ -804,7 +719,7 @@ public partial class SquadCombat
                     0.10f,
                     meleeInterval * 0.35f));
 
-            formedAttackTimers[soldier] = randomOffset;
+            soldier.Combat.SetAttackCooldown(Mathf.Max(soldier.Combat.AttackCooldown, randomOffset));
         }
     }
     void UpdateRangedCombatMode()

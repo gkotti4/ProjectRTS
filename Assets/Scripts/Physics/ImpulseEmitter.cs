@@ -122,10 +122,10 @@ public static class ImpulseEmitter
             float resolvedLaunchHeight =
                 Mathf.Max(0f, visualLaunchHeight) * distanceStrength;
 
-            if (resolvedLaunchHeight > 0.05f &&
-                targetSoldier.ImpactPresentation != null)
+            if (resolvedLaunchHeight > 0.05f)
             {
-                targetSoldier.ImpactPresentation.PlayLaunch(
+                targetSoldier.ApplyImpactMovementLock(Mathf.Max(0.05f, visualLaunchDuration));
+                targetSoldier.ImpactPresentation?.PlayLaunch(
                     radialDirection,
                     resolvedLaunchHeight,
                     visualLaunchDuration,
@@ -263,10 +263,10 @@ public static class ImpulseEmitter
                 float resolvedLaunchHeight =
                     Mathf.Max(0f, visualLaunchHeight) * distanceStrength;
 
-                if (resolvedLaunchHeight > 0.05f &&
-                    targetSoldier.ImpactPresentation != null)
+                if (resolvedLaunchHeight > 0.05f)
                 {
-                    targetSoldier.ImpactPresentation.PlayLaunch(
+                    targetSoldier.ApplyImpactMovementLock(Mathf.Max(0.05f, visualLaunchDuration));
+                    targetSoldier.ImpactPresentation?.PlayLaunch(
                         resolvedDirection,
                         resolvedLaunchHeight,
                         visualLaunchDuration,

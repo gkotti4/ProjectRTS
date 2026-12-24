@@ -68,7 +68,11 @@ public class SquadController : MonoBehaviour,
     private readonly Queue<QueuedSquadCommand> queuedCommands =
         new Queue<QueuedSquadCommand>();
 
-    private bool isExecutingQueuedCommand = false;
+    public enum OrderKind { None, Move, Attack, AttackMove, Withdraw }
+    public OrderKind CurrentOrder { get; private set; }
+    public SquadState PreviousState { get; private set; }
+    public float StateEnteredAt { get; private set; }
+    private bool removalRequested;
 
     #endregion
 
@@ -103,7 +107,7 @@ public class SquadController : MonoBehaviour,
     public FactionInstance Faction { get; private set; }
 
     public bool IsSelected => isSelected;
-    public bool IsInitialized => isInitialized;
+    public bool IsInitialized => isInitialized && !removalRequested;
 
     public SelectableKind SelectionKind => SelectableKind.Squad;
     public bool IsDragSelectable => true;
@@ -216,7 +220,7 @@ public class SquadController : MonoBehaviour,
             return;
 
         foreach (SoldierController soldier in Roster.Soldiers)
-            soldier?.RefreshRuntimeStats();
+            if (soldier != null && soldier.IsAlive) soldier.RefreshRuntimeStats();
 
         // Ranged ammunition is squad-owned. Recalculate capacity after soldier
         // weapon/stat upgrades resolve, while preserving ammunition already spent.
@@ -315,9 +319,6 @@ public class SquadController : MonoBehaviour,
         if (initializeOnStart && !isInitialized)
             Initialize(squadData, ResolveSceneFaction());
 
-        SelectionManager.Instance?.RegisterSelectable(this);
-        SquadManager.Instance?.RegisterSquad(this);
-
         // -------------------------------------------------------------------------
         // Validation
         // -------------------------------------------------------------------------
@@ -345,10 +346,19 @@ public class SquadController : MonoBehaviour,
 
     void Update()
     {
-        if (!isInitialized)
+        if (!IsInitialized || Time.deltaTime <= 0f) return;
+        if (Health.ShouldEliminateSquad())
+        {
+            // Health is a read-only aggregate. Elimination is a squad lifecycle decision.
+            foreach (SoldierController soldier in Roster.Soldiers)
+                if (soldier != null && soldier.IsAlive) soldier.Health.Kill();
             return;
-
+        }
+        if (!Roster.HasLivingSoldiers) { DestroySquad(); return; }
+        if (State == SquadState.Idle) TryExecuteNextQueuedCommand();
+        Combat.TickCombatLocks();
         TickState();
+        if (State == SquadState.Idle) TryExecuteNextQueuedCommand();
     }
 
     void OnDestroy()
@@ -359,10 +369,27 @@ public class SquadController : MonoBehaviour,
         SelectionManager.Instance?.UnregisterSelectable(this);
         SquadManager.Instance?.UnregisterSquad(this);
 
-        Roster.DestroyAllSoldiers(); // Hotfix - squad destroy cleanup after game mode restart (was only destroying/unregistering squad GO, leaving the remaining solider GOs)
+        Roster?.DestroyAllSoldiers();
     }
     
-    public void DestroySquad() => Destroy(gameObject);
+    /// <summary>Mark unavailable immediately; let Unity destroy objects at the frame boundary.</summary>
+    public void DestroySquad()
+    {
+        if (removalRequested) return;
+        removalRequested = true;
+        queuedCommands.Clear();
+        CurrentOrder = OrderKind.None;
+        if (isInitialized)
+        {
+            Combat.ClearTargets();
+            Movement.OrderStop();
+            // Keep roster stable until OnDestroy, since a death/charge callback
+            // can request removal while another loop still enumerates members.
+            foreach (SoldierController soldier in Roster.Soldiers)
+                if (soldier != null && soldier.IsAlive) soldier.gameObject.SetActive(false);
+        }
+        Destroy(gameObject);
+    }
 
     #endregion
 
@@ -379,9 +406,10 @@ public class SquadController : MonoBehaviour,
             return;
         }
 
-        if (data == null)
+        if (data == null || data.soldierData == null || data.soldierData.prefab == null ||
+            data.squadCombatProfile == null || data.movementProfile == null)
         {
-            Debug.LogError($"{name}: Squad Initialize failed. SquadData is null.", this);
+            Debug.LogError($"{name}: Squad Initialize failed. Missing data, soldier prefab, combat or movement profile.", this);
             return;
         }
 
@@ -424,6 +452,8 @@ public class SquadController : MonoBehaviour,
 
         // 4. The squad is now safe for external systems and Update ticks.
         isInitialized = true;
+        SelectionManager.Instance?.RegisterSelectable(this);
+        SquadManager.Instance?.RegisterSquad(this);
 
         // -------------------------------------------------------------------------
         // Validation
@@ -490,7 +520,6 @@ public class SquadController : MonoBehaviour,
                 break;
 
             case SquadState.Moving:
-                Combat.TickCombatLocks();
                 Movement.TickMoving(); // PERFORMANCE
                 break;
 
@@ -504,7 +533,7 @@ public class SquadController : MonoBehaviour,
 
             case SquadState.AttackMoving:
                 Movement.TickMoving();
-                Combat.TickAttackMoveScan();
+                if (State == SquadState.AttackMoving) Combat.TickAttackMoveScan();
                 break;
 
             case SquadState.Charging:
@@ -512,7 +541,6 @@ public class SquadController : MonoBehaviour,
                 break;
 
             case SquadState.Withdrawing:
-                Combat.TickCombatLocks();
 
                 // Ranged avoidance can chain another retreat just before arrival
                 // without briefly dropping back into combat between retreats.
@@ -522,7 +550,6 @@ public class SquadController : MonoBehaviour,
 
             case SquadState.Reforming:
                 Movement.TickReforming();
-                Combat.TickIdleScan();
                 break;
 
             case SquadState.Routing:
@@ -532,13 +559,20 @@ public class SquadController : MonoBehaviour,
         }
     }
 
+    /// <summary>Commit a transition without recursively executing orders.</summary>
     public void SetState(SquadState newState)
     {
-        SquadState previousState = State;
+        if (State == newState) return;
+        PreviousState = State;
         State = newState;
-
-        if (newState == SquadState.Idle && previousState != SquadState.Idle)
-            TryExecuteNextQueuedCommand();
+        StateEnteredAt = Time.time;
+        if (newState == SquadState.Idle)
+            CurrentOrder = OrderKind.None;
+        else if (newState == SquadState.Routing)
+        {
+            CurrentOrder = OrderKind.None;
+            queuedCommands.Clear();
+        }
     }
 
     #endregion
@@ -557,10 +591,10 @@ public class SquadController : MonoBehaviour,
         float requestedFormationWidth = -1f,
         bool queueCommand = false)
     {
-        if (Morale != null && Morale.IsRoutingOrRouted)
+        if (!IsInitialized || (Morale != null && Morale.IsRoutingOrRouted))
             return;
 
-        if (queueCommand && !isExecutingQueuedCommand)
+        if (queueCommand)
         {
             queuedCommands.Enqueue(new QueuedSquadCommand
             {
@@ -571,12 +605,10 @@ public class SquadController : MonoBehaviour,
                 targetSquad = null
             });
 
-            TryExecuteNextQueuedCommand();
             return;
         }
 
-        if (!isExecutingQueuedCommand)
-            queuedCommands.Clear();
+        queuedCommands.Clear();
 
         ExecuteMoveCommand(
             destination,
@@ -593,16 +625,14 @@ public class SquadController : MonoBehaviour,
         // independently toward enemies. Before creating a normal movement path, snap
         // the anchor to the actual living squad center so the new order starts from
         // the squad rather than pulling everyone back toward an old banner position.
-        if (State == SquadState.InCombat)
+        if (State == SquadState.InCombat || State == SquadState.Charging || State == SquadState.ApproachingCombat)
             Movement.SyncRootToLivingSoldierCenter();
         // Ranged soldiers must never stay Attack-locked behind a moving virtual root.
         // A normal move order cancels any current ranged hold/recovery immediately.
         Combat.CancelRangedAttacksForMoveOrder();
 
 
-        // A normal move order must win over passive auto-targeting. SquadCombat keeps
-        // auto-scan suppressed through the move/reform and briefly after reaching Idle.
-        Combat.BeginMoveOrderAutoTargetSuppression();
+        // CurrentOrder gives explicit movement priority until formation arrival.
 
         if (State == SquadState.InCombat)
             Combat.BeginCombatLockedMoveOrder();
@@ -614,20 +644,25 @@ public class SquadController : MonoBehaviour,
             facing,
             requestedFormationWidth);
 
-        State = SquadState.Moving;
+        CurrentOrder = OrderKind.Move;
+        SetState(SquadState.Moving);
     }
 
     public void OrderStop()
     {
-        if (Morale != null && Morale.IsRoutingOrRouted)
+        if (!IsInitialized || (Morale != null && Morale.IsRoutingOrRouted))
             return;
 
         queuedCommands.Clear();
 
         Combat.ClearTargets();
+        Movement.SyncRootToLivingSoldierCenter();
         Movement.OrderStop();
+        Formation.Rebuild();
+        Formation.UpdateSlots(transform.position, Movement.DesiredFacing);
 
-        State = SquadState.Idle;
+        CurrentOrder = OrderKind.None;
+        SetState(SquadState.Idle);
     }
 
     /// Orders this squad to attack another squad.
@@ -636,13 +671,13 @@ public class SquadController : MonoBehaviour,
         SquadController target,
         bool queueCommand = false)
     {
-        if (Morale != null && Morale.IsRoutingOrRouted)
+        if (!IsInitialized || (Morale != null && Morale.IsRoutingOrRouted))
             return;
 
-        if (target == null)
+        if (!IsValidQueuedAttackTarget(target))
             return;
 
-        if (queueCommand && !isExecutingQueuedCommand)
+        if (queueCommand)
         {
             queuedCommands.Enqueue(new QueuedSquadCommand
             {
@@ -653,19 +688,18 @@ public class SquadController : MonoBehaviour,
                 requestedFormationWidth = -1f
             });
 
-            TryExecuteNextQueuedCommand();
             return;
         }
 
-        if (!isExecutingQueuedCommand)
-            queuedCommands.Clear();
+        queuedCommands.Clear();
 
+        CurrentOrder = OrderKind.Attack;
         Combat.OrderAttack(target);
     }
 
     void TryExecuteNextQueuedCommand()
     {
-        if (isExecutingQueuedCommand || State != SquadState.Idle)
+        if (!IsInitialized || State != SquadState.Idle || (Morale != null && Morale.IsRoutingOrRouted))
             return;
 
         while (queuedCommands.Count > 0)
@@ -678,7 +712,6 @@ public class SquadController : MonoBehaviour,
                 continue;
             }
 
-            isExecutingQueuedCommand = true;
 
             if (queuedCommand.commandType == QueuedSquadCommandType.Move)
             {
@@ -689,10 +722,10 @@ public class SquadController : MonoBehaviour,
             }
             else
             {
+                CurrentOrder = OrderKind.Attack;
                 Combat.OrderAttack(queuedCommand.targetSquad);
             }
 
-            isExecutingQueuedCommand = false;
 
             if (State == SquadState.Idle)
                 continue;
@@ -706,7 +739,10 @@ public class SquadController : MonoBehaviour,
         return target != null &&
                target.IsInitialized &&
                target.Roster != null &&
-               target.Roster.HasLivingSoldiers;
+               target.Roster.HasLivingSoldiers &&
+               target != this && Faction != null && target.Faction != null &&
+               target.Faction.teamId != Faction.teamId &&
+               (target.Morale == null || !target.Morale.HasRoutedOffField);
     }
 
     public void ClearQueuedCommands()
@@ -718,18 +754,19 @@ public class SquadController : MonoBehaviour,
 
     public void OrderAttackMove(Vector3 destination) // UNUSED
     {
-        if (Morale != null && Morale.IsRoutingOrRouted)
+        if (!IsInitialized || (Morale != null && Morale.IsRoutingOrRouted))
             return;
 
         Vector3 facing = Movement.ResolveFacing(destination);
 
         Movement.OrderMove(destination, facing);
-        State = SquadState.AttackMoving;
+        CurrentOrder = OrderKind.AttackMove;
+        SetState(SquadState.AttackMoving);
     }
 
     public void OrderWithdraw(Vector3 destination) // UNUSED 
     {
-        if (Morale != null && Morale.IsRoutingOrRouted)
+        if (!IsInitialized || (Morale != null && Morale.IsRoutingOrRouted))
             return;
 
         if (State == SquadState.InCombat)
@@ -740,12 +777,13 @@ public class SquadController : MonoBehaviour,
         Vector3 facing = Movement.ResolveFacing(destination);
         Movement.OrderMove(destination, facing);
 
-        State = SquadState.Withdrawing;
+        CurrentOrder = OrderKind.Withdraw;
+        SetState(SquadState.Withdrawing);
     }
 
     public void SetFormation(SquadFormation formation)
     {
-        if (Morale != null && Morale.IsRoutingOrRouted)
+        if (!IsInitialized || (Morale != null && Morale.IsRoutingOrRouted))
             return;
 
         if (State == SquadState.InCombat ||
@@ -758,7 +796,7 @@ public class SquadController : MonoBehaviour,
         Formation.SetFormation(formation);
 
         Movement.BeginReform();
-        State = SquadState.Reforming;
+        SetState(SquadState.Reforming);
         
         Formation.VisualizeCurrentSlots();
     }
@@ -849,5 +887,3 @@ public class SquadController : MonoBehaviour,
 
     #endregion
 }
-
-

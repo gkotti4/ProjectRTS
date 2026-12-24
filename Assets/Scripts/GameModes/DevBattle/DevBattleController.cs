@@ -26,7 +26,6 @@ public sealed class DevBattleController : MonoBehaviour
         public Vector3 position;
         public Quaternion rotation;
         public SquadController squad;
-        public readonly HashSet<SoldierController> soldiers = new HashSet<SoldierController>();
     }
 
     private readonly List<Deployment> deployment = new List<Deployment>();
@@ -173,31 +172,14 @@ public sealed class DevBattleController : MonoBehaviour
         if (squad == null) { Status = "Spawn failed; check squad prefab and data."; return false; }
         spawnedSquads.Add(squad);
         entry.squad = squad;
-        TrackSoldiers(entry);
         return true;
     }
 
-    void TrackSoldiers(Deployment entry)
-    {
-        if (entry.squad == null) return;
-        foreach (SoldierController soldier in entry.squad.Roster.Soldiers)
-            if (soldier != null) entry.soldiers.Add(soldier);
-    }
-
-    // Include detached corpses even if the squad itself has already been eliminated.
     void Despawn(Deployment entry)
     {
-        if (!ReferenceEquals(entry.squad, null))
-            spawnedSquads.Remove(entry.squad);
-        if (entry.squad != null)
-        {
-            TrackSoldiers(entry);
-            entry.squad.DestroySquad();
-        }
+        if (!ReferenceEquals(entry.squad, null)) spawnedSquads.Remove(entry.squad);
+        if (entry.squad != null) entry.squad.DestroySquad();
         entry.squad = null;
-        foreach (SoldierController soldier in entry.soldiers)
-            if (soldier != null) Destroy(soldier.gameObject);
-        entry.soldiers.Clear();
     }
 
     public string GetDeploymentLabel(int index)
@@ -402,8 +384,7 @@ public sealed class DevBattleController : MonoBehaviour
         foreach (Deployment entry in deployment) Despawn(entry);
         spawnedSquads.Clear();
         // This is a dedicated sandbox: discard in-flight projectiles before the replay.
-        foreach (ProjectileController projectile in FindObjectsByType<ProjectileController>(FindObjectsSortMode.None))
-            Destroy(projectile.gameObject);
+        BattleGameModeController.ClearProjectiles();
         yield return null;
         // Squad destruction schedules destruction of independent soldier objects.
         yield return null;
@@ -436,10 +417,8 @@ public sealed class DevBattleController : MonoBehaviour
         {
             if (!IsLiving(squad) || squad.Faction != faction) continue;
             squad.Roster.Replenish(squad.Roster.MissingSoldierCount);
-            Deployment entry = deployment.Find(item => item.squad == squad);
-            if (entry != null) TrackSoldiers(entry);
             foreach (SoldierController soldier in squad.Roster.Soldiers)
-                if (soldier != null && soldier.IsAlive) soldier.Health.Heal(soldier.Health.MaxHealth);
+                if (soldier != null && soldier.IsAlive) soldier.Health.RestoreFullHealth();
         }
         Status = "Living squads healed and replenished.";
     }

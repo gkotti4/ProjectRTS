@@ -18,70 +18,12 @@ public partial class SquadCombat
 {
     #region Melee / Formed Combat Module
 
-    // -----------------------------------------------------------------------------
-    // Formed Execution Runtime State
-    // -----------------------------------------------------------------------------
-    private readonly Dictionary<SoldierController, SoldierController> formedTargets =
-        new Dictionary<SoldierController, SoldierController>();
-
-    private readonly Dictionary<SoldierController, float> formedTargetRefreshTimers =
-        new Dictionary<SoldierController, float>();
-
-    private readonly Dictionary<SoldierController, float> formedAttackTimers =
-        new Dictionary<SoldierController, float>();
-
-    private readonly Dictionary<SoldierController, float> formedReserveSideStepTimers =
-        new Dictionary<SoldierController, float>();
-
-    private readonly Dictionary<SoldierController, float> formedReserveBlockedSitTimers =
-        new Dictionary<SoldierController, float>();
-
-    private readonly HashSet<SoldierController> formedReserveBlockedSoldiers =
-        new HashSet<SoldierController>();
-
-    private readonly Dictionary<SoldierController, Vector3> formedReserveSideStepDestinations =
-        new Dictionary<SoldierController, Vector3>();
-
-    private readonly Dictionary<SoldierController, float> formedReserveBehindFriendlySearchTimers =
-        new Dictionary<SoldierController, float>();
-
-    private readonly Dictionary<SoldierController, Vector3> formedReserveBehindFriendlyDestinations =
-        new Dictionary<SoldierController, Vector3>();
-
-    private readonly Dictionary<SoldierController, SoldierController> meleeActiveAttackerCombatLockTargets =
-        new Dictionary<SoldierController, SoldierController>();
-
-    private readonly Dictionary<SoldierController, float> meleeAttackerCombatLockTimers =
-        new Dictionary<SoldierController, float>();
-
-    private readonly Dictionary<SoldierController, SoldierController> meleeAttackerCombatLockTargets =
-        new Dictionary<SoldierController, SoldierController>();
+    // Shared formation-level scratch path. Individual combat state lives on SoldierCombat.
 
     private NavMeshPath formedReserveBehindFriendlyPath; // Must be initialized inside of Awake/Start, cannot be initialized in Constructor
 
-    // Target committed when a melee attack begins.
-    // The AttackImpact animation event consumes this target so target refreshes
-    // during the animation cannot redirect the completed swing.
-    private readonly Dictionary<SoldierController, SoldierController> meleePendingTargets =
-        new Dictionary<SoldierController, SoldierController>();
 
-    void TickMeleeCombat()
-    {
-        switch (currentCombatExecutionMode)
-        {
-            case SquadCombatExecutionMode.Formed:
-                TickFormedCombat();
-                return;
-
-            // Loose is intentionally a real authored mode already, but its own
-            // executor is not implemented yet. Preserve current gameplay by
-            // falling back to the stable Formed path until that pass is built.
-            case SquadCombatExecutionMode.Loose:
-            default:
-                TickFormedCombat();
-                return;
-        }
-    }
+    void TickMeleeCombat() => TickFormedCombat();
 
     void TickFormedCombat()
     {
@@ -118,7 +60,7 @@ public partial class SquadCombat
 
         if (!CanAttack(targetSquad))
         {
-            if (!TrySwitchPrimaryCombatTarget())
+            if (currentEngagementType == SquadEngagementReason.OrderedAttack || !TrySwitchPrimaryCombatTarget())
             {
                 EndCurrentEngagement();
                 return;
@@ -193,7 +135,6 @@ public partial class SquadCombat
         // -------------------------------------------------------------------------
         // Shared Soldier Combat Setup
         // -------------------------------------------------------------------------
-        EnsureFormedCombatTimers(soldier);
         TickFormedCombatTimers(soldier);
 
         SoldierController currentTarget =
@@ -250,7 +191,6 @@ public partial class SquadCombat
                 out SoldierController immediateContactTarget))
         {
             currentTarget = immediateContactTarget;
-            formedTargets[soldier] = currentTarget;
             soldier.SetCombatTarget(currentTarget);
             ClearFormedReserveBlockedState(soldier);
         }
@@ -314,24 +254,21 @@ public partial class SquadCombat
     }
     SoldierController RefreshFormedSoldierTargetIfNeeded(SoldierController soldier)
     {
-        formedTargets.TryGetValue(
-            soldier,
-            out SoldierController currentTarget);
+        SoldierController currentTarget = soldier.CombatTarget;
 
         bool shouldRefreshTarget =
-            formedTargetRefreshTimers[soldier] <= 0f ||
+            soldier.Combat.TargetRefreshTimer <= 0f ||
             !IsValidFormedTarget(currentTarget);
 
         if (!shouldRefreshTarget)
             return currentTarget;
 
-        formedTargetRefreshTimers[soldier] = Mathf.Max(
+        soldier.Combat.TargetRefreshTimer = Mathf.Max(
             0.01f,
             squadCombatProfile.meleeTargetRefreshInterval);
 
         currentTarget = FindBestFormedTarget(soldier, currentTarget);
 
-        formedTargets[soldier] = currentTarget;
         soldier.SetCombatTarget(currentTarget);
 
         return currentTarget;
@@ -352,7 +289,7 @@ public partial class SquadCombat
         soldier.SetCombatRole(isRangedWeapon ? SoldierRole.Ranged : SoldierRole.Frontline);
         soldier.Stop();
 
-        if (formedAttackTimers[soldier] > 0f)
+        if (soldier.Combat.AttackCooldown > 0f)
             return;
 
         TryFormedAttack(
@@ -421,7 +358,7 @@ public partial class SquadCombat
             {
                 MarkFormedReserveBlocked(soldier);
 
-                if (formedReserveBlockedSitTimers[soldier] > 0f)
+                if (soldier.Combat.ReserveBlockedSitTimer > 0f)
                 {
                     soldier.Stop();
                     return;
@@ -467,7 +404,7 @@ public partial class SquadCombat
         SoldierController soldier,
         SoldierController currentTarget)
     {
-        if (!squadCombatProfile.attackerCombatLockEnabled)
+        if (squadCombatProfile == null || !squadCombatProfile.attackerCombatLockEnabled)
             return;
 
         if (soldier == null || !soldier.IsAlive)
@@ -476,77 +413,37 @@ public partial class SquadCombat
         if (currentTarget == null || !currentTarget.IsAlive)
             return;
 
-        meleeActiveAttackerCombatLockTargets[soldier] = currentTarget;
+        soldier.Combat.DisengagementCandidate = currentTarget;
     }
     void ClearMeleeActiveAttackerCombatLockCandidate(SoldierController soldier)
     {
         if (soldier == null)
             return;
 
-        meleeActiveAttackerCombatLockTargets.Remove(soldier);
+        soldier.Combat.DisengagementCandidate = null;
     }
     public void BeginCombatLockedMoveOrder()
     {
-        autoEngagementHasGuardPosition = false; // bug fix for: units remembering there position when spotting units.
-
-        if (!squadCombatProfile.attackerCombatLockEnabled)
-        {
-            ClearTargets();
-            return;
-        }
-
-        BuildMeleeAttackerCombatLocksFromActiveAttackers();
-
-        targetSquad = null;
-        currentEngagementType = SquadEngagementReason.None;
-        approachRefreshTimer = 0f;
-        approachEngagementSettleTimer = 0f;
-        formationChargeContactReached = false;
-        formationChargeTimer = 0f;
-        formationChargeLockedDirection = Vector3.forward;
-        formationChargeFollowThroughStartCenter = Vector3.zero;
-        formationChargeFollowThroughDestination = Vector3.zero;
-        formationChargeSoldierRuntime.Clear();
-        formationChargeCurrentContacts.Clear();
-        formationChargeImpactedTargets.Clear();
-        formationChargeShockDamagedTargets.Clear();
-        formationChargeNotifiedSquads.Clear();
-
-        ClearFormedCombatRuntimeState(
-            clearAttackTimers: false,
-            clearCombatLocks: false);
-
-        ClearSoldierCombatStates(preserveCombatLockedSoldiers: true);
+        bool keepLocks = squadCombatProfile != null && squadCombatProfile.attackerCombatLockEnabled;
+        if (keepLocks) BuildMeleeAttackerCombatLocksFromActiveAttackers();
+        ResetEngagement(keepLocks);
     }
     void BuildMeleeAttackerCombatLocksFromActiveAttackers()
     {
-        if (roster == null)
-            return;
-
+        if (roster == null) return;
         foreach (SoldierController soldier in roster.Soldiers)
         {
-            if (soldier == null || !soldier.IsAlive)
-                continue;
-
-            if (!meleeActiveAttackerCombatLockTargets.TryGetValue(
-                    soldier,
-                    out SoldierController lockTarget))
-            {
-                continue;
-            }
-
-            if (lockTarget == null || !lockTarget.IsAlive)
-                continue;
-
-            meleeAttackerCombatLockTargets[soldier] = lockTarget;
-            meleeAttackerCombatLockTimers[soldier] = Random.Range(
-                squadCombatProfile.attackerCombatLockTimeMin,
-                squadCombatProfile.attackerCombatLockTimeMax);
+            if (soldier == null || !soldier.IsAlive) continue;
+            SoldierController target = soldier.Combat.DisengagementCandidate;
+            if (target == null || !target.IsAlive) continue;
+            soldier.Combat.DisengagementTarget = target;
+            soldier.Combat.DisengagementTime = Random.Range(
+                squadCombatProfile.attackerCombatLockTimeMin, squadCombatProfile.attackerCombatLockTimeMax);
         }
     }
     public void TickCombatLocks()
     {
-        if (!squadCombatProfile.attackerCombatLockEnabled)
+        if (squadCombatProfile == null || !squadCombatProfile.attackerCombatLockEnabled)
             return;
 
         if (roster == null)
@@ -559,66 +456,31 @@ public partial class SquadCombat
     }
     void TickMeleeAttackerCombatLock(SoldierController soldier)
     {
-        if (soldier == null)
-            return;
-
-        if (!meleeAttackerCombatLockTimers.ContainsKey(soldier) &&
-            !meleeAttackerCombatLockTargets.ContainsKey(soldier))
-        {
-            return;
-        }
-
+        if (soldier == null || soldier.Combat.DisengagementTime <= 0f) return;
+        soldier.Combat.DisengagementTime -= Time.deltaTime;
         if (!IsSoldierCombatLocked(soldier))
         {
             ClearMeleeAttackerCombatLock(soldier);
             return;
         }
-
-        meleeAttackerCombatLockTimers[soldier] -= Time.deltaTime;
-
-        if (!IsSoldierCombatLocked(soldier))
-        {
-            ClearMeleeAttackerCombatLock(soldier);
-            return;
-        }
-
-        SoldierController lockTarget = meleeAttackerCombatLockTargets[soldier];
-
+        SoldierController target = soldier.Combat.DisengagementTarget;
         soldier.SetCombatRole(SoldierRole.Frontline);
-        soldier.SetCombatTarget(lockTarget);
+        soldier.SetCombatTarget(target);
         soldier.Stop();
-        soldier.FaceToward(lockTarget.transform.position, soldier.Stats != null ? soldier.Stats.movement.turnSpeed : soldier.Data.movement.turnSpeed);
+        soldier.FaceToward(target.transform.position, soldier.Stats != null ? soldier.Stats.movement.turnSpeed : soldier.Data.movement.turnSpeed);
     }
     public bool IsSoldierCombatLocked(SoldierController soldier)
     {
-        if (!squadCombatProfile.attackerCombatLockEnabled)
-            return false;
-
-        if (soldier == null || !soldier.IsAlive) // PERFORMANCE
-            return false;
-
-        if (!meleeAttackerCombatLockTimers.TryGetValue(
-                soldier,
-                out float lockTimer) ||
-            lockTimer <= 0f)
-        {
-            return false;
-        }
-
-        return meleeAttackerCombatLockTargets.TryGetValue(
-                   soldier,
-                   out SoldierController lockTarget) &&
-               lockTarget != null &&
-               lockTarget.IsAlive; // PERFORMANCE
+        if (squadCombatProfile == null || !squadCombatProfile.attackerCombatLockEnabled ||
+            soldier == null || !soldier.IsAlive) return false;
+        SoldierController target = soldier.Combat.DisengagementTarget;
+        return soldier.Combat.DisengagementTime > 0f && target != null && target.IsAlive;
     }
     void ClearMeleeAttackerCombatLock(SoldierController soldier)
     {
-        if (soldier == null)
-            return;
-
-        meleeAttackerCombatLockTimers.Remove(soldier);
-        meleeAttackerCombatLockTargets.Remove(soldier);
-
+        if (soldier == null) return;
+        soldier.Combat.DisengagementTime = 0f;
+        soldier.Combat.DisengagementTarget = null;
         if (soldier.IsAlive)
         {
             soldier.SetCombatRole(SoldierRole.None);
@@ -646,15 +508,12 @@ public partial class SquadCombat
             return true;
         }
 
-        if (formedReserveBehindFriendlySearchTimers.TryGetValue(
-                soldier,
-                out float searchTimer) &&
-            searchTimer > 0f)
+        if (soldier.Combat.ReserveBehindFriendlySearchTimer > 0f)
         {
             return false;
         }
 
-        formedReserveBehindFriendlySearchTimers[soldier] =
+        soldier.Combat.ReserveBehindFriendlySearchTimer =
             squadCombatProfile.reserveBehindFriendlySearchInterval;
 
         if (!TryFindFormedReserveBehindFriendlyPoint(
@@ -667,7 +526,7 @@ public partial class SquadCombat
             return false;
         }
 
-        formedReserveBehindFriendlyDestinations[soldier] = reservePoint;
+        soldier.Combat.ReserveBehindFriendlyDestination = reservePoint;
 
         soldier.MoveToCombatPoint(
             reservePoint,
@@ -682,12 +541,8 @@ public partial class SquadCombat
         SoldierController currentTarget,
         float attackRange)
     {
-        if (!formedReserveBehindFriendlyDestinations.TryGetValue(
-                soldier,
-                out Vector3 reservePoint))
-        {
-            return false;
-        }
+        if (!soldier.Combat.ReserveBehindFriendlyDestination.HasValue) return false;
+        Vector3 reservePoint = soldier.Combat.ReserveBehindFriendlyDestination.Value;
 
         if (!IsFormedReserveBehindFriendlyPointStillUseful(
                 soldier,
@@ -696,7 +551,7 @@ public partial class SquadCombat
                 reservePoint,
                 attackRange))
         {
-            formedReserveBehindFriendlyDestinations.Remove(soldier);
+            soldier.Combat.ReserveBehindFriendlyDestination = null;
             return false;
         }
 
@@ -705,8 +560,8 @@ public partial class SquadCombat
                 reservePoint,
                 squadCombatProfile.reserveBehindFriendlyReachDistance))
         {
-            formedReserveBehindFriendlyDestinations.Remove(soldier);
-            formedTargetRefreshTimers[soldier] = 0f;
+            soldier.Combat.ReserveBehindFriendlyDestination = null;
+            soldier.Combat.TargetRefreshTimer = 0f;
             soldier.Stop();
             return true;
         }
@@ -1130,17 +985,17 @@ public partial class SquadCombat
         if (soldier == null || contactSensor == null)
             return false;
 
-        if (formedReserveSideStepDestinations.TryGetValue(
-                soldier,
-                out Vector3 sideStepDestination))
+        Vector3 sideStepDestination;
+        if (soldier.Combat.ReserveSideStepDestination.HasValue)
         {
+            sideStepDestination = soldier.Combat.ReserveSideStepDestination.Value;
             if (!Calc.OutOfRange(
                     soldier.transform.position,
                     sideStepDestination,
                     0.18f))
             {
-                formedReserveSideStepDestinations.Remove(soldier);
-                formedTargetRefreshTimers[soldier] = 0f;
+                soldier.Combat.ReserveSideStepDestination = null;
+                soldier.Combat.TargetRefreshTimer = 0f;
                 return false;
             }
 
@@ -1152,10 +1007,10 @@ public partial class SquadCombat
             return true;
         }
 
-        if (formedReserveSideStepTimers[soldier] > 0f)
+        if (soldier.Combat.ReserveSideStepTimer > 0f)
             return false;
 
-        formedReserveSideStepTimers[soldier] = Random.Range(
+        soldier.Combat.ReserveSideStepTimer = Random.Range(
             squadCombatProfile.reserveSideStepIntervalMin,
             squadCombatProfile.reserveSideStepIntervalMax);
 
@@ -1168,7 +1023,7 @@ public partial class SquadCombat
             return false;
         }
 
-        formedReserveSideStepDestinations[soldier] = sideStepDestination;
+        soldier.Combat.ReserveSideStepDestination = sideStepDestination;
 
         soldier.MoveToCombatPoint(
             sideStepDestination,
@@ -1268,67 +1123,29 @@ public partial class SquadCombat
         if (soldier == null)
             return;
 
-        if (!formedReserveBlockedSoldiers.Add(soldier))
-            return;
+        if (soldier.Combat.ReserveBlocked) return;
+        soldier.Combat.ReserveBlocked = true;
 
-        formedReserveBlockedSitTimers[soldier] = Random.Range(squadCombatProfile.reserveMinimumBlockedSitTimeMin, squadCombatProfile.reserveMinimumBlockedSitTimeMax); // chcek
-        formedReserveSideStepDestinations.Remove(soldier);
-        formedReserveBehindFriendlyDestinations.Remove(soldier);
+        soldier.Combat.ReserveBlockedSitTimer = Random.Range(squadCombatProfile.reserveMinimumBlockedSitTimeMin, squadCombatProfile.reserveMinimumBlockedSitTimeMax); // chcek
+        soldier.Combat.ReserveSideStepDestination = null;
+        soldier.Combat.ReserveBehindFriendlyDestination = null;
     }
     bool IsFormedReserveStillSitting(SoldierController soldier)
     {
-        return soldier != null &&
-               formedReserveBlockedSoldiers.Contains(soldier) &&
-               formedReserveBlockedSitTimers.TryGetValue(
-                   soldier,
-                   out float sitTimer) &&
-               sitTimer > 0f;
+        return soldier != null && soldier.Combat.ReserveBlocked &&
+            soldier.Combat.ReserveBlockedSitTimer > 0f;
     }
     void ClearFormedReserveBlockedState(SoldierController soldier)
     {
-        if (soldier == null)
-            return;
-
-        formedReserveBlockedSoldiers.Remove(soldier);
-
-        if (formedReserveBlockedSitTimers.ContainsKey(soldier))
-            formedReserveBlockedSitTimers[soldier] = 0f;
-
-        formedReserveSideStepDestinations.Remove(soldier);
-        formedReserveBehindFriendlyDestinations.Remove(soldier);
-
-        if (formedReserveBehindFriendlySearchTimers.ContainsKey(soldier))
-            formedReserveBehindFriendlySearchTimers[soldier] = 0f;
+        if (soldier != null) soldier.Combat.ClearReserveState();
     }
-    void EnsureFormedCombatTimers(SoldierController soldier)
-    {
-        if (!formedTargetRefreshTimers.ContainsKey(soldier))
-            formedTargetRefreshTimers[soldier] = 0f;
 
-        if (!formedAttackTimers.ContainsKey(soldier))
-            formedAttackTimers[soldier] = 0f;
-
-        if (!formedReserveSideStepTimers.ContainsKey(soldier))
-        {
-            formedReserveSideStepTimers[soldier] = Random.Range(
-                squadCombatProfile.reserveSideStepIntervalMin,
-                squadCombatProfile.reserveSideStepIntervalMax);
-        }
-
-        if (!formedReserveBlockedSitTimers.ContainsKey(soldier))
-            formedReserveBlockedSitTimers[soldier] = 0f;
-
-        if (!formedReserveBehindFriendlySearchTimers.ContainsKey(soldier))
-            formedReserveBehindFriendlySearchTimers[soldier] = 0f;
-
-    }
     void TickFormedCombatTimers(SoldierController soldier)
     {
-        formedTargetRefreshTimers[soldier] -= Time.deltaTime;
-        formedAttackTimers[soldier] -= Time.deltaTime;
-        formedReserveSideStepTimers[soldier] -= Time.deltaTime;
-        formedReserveBlockedSitTimers[soldier] -= Time.deltaTime;
-        formedReserveBehindFriendlySearchTimers[soldier] -= Time.deltaTime;
+        soldier.Combat.TargetRefreshTimer -= Time.deltaTime;
+        soldier.Combat.ReserveSideStepTimer -= Time.deltaTime;
+        soldier.Combat.ReserveBlockedSitTimer -= Time.deltaTime;
+        soldier.Combat.ReserveBehindFriendlySearchTimer -= Time.deltaTime;
 
     }
     bool TryFindImmediateMeleeContactTarget(
@@ -1494,10 +1311,9 @@ public partial class SquadCombat
 
         int count = 0;
 
-        foreach (KeyValuePair<SoldierController, SoldierController> pair in formedTargets)
+        foreach (SoldierController attacker in roster.Soldiers)
         {
-            SoldierController attacker = pair.Key;
-            SoldierController assignedTarget = pair.Value;
+            SoldierController assignedTarget = attacker != null ? attacker.CombatTarget : null;
 
             if (attacker == null || attacker == ignoredSoldier || !attacker.IsAlive)
                 continue;
@@ -1577,10 +1393,7 @@ public partial class SquadCombat
                 continue;
             }
 
-            if (formedAttackTimers.TryGetValue(
-                    soldier,
-                    out float timer) &&
-                timer > 0f)
+            if (soldier.Combat.AttackCooldown > 0f)
             {
                 return false;
             }
@@ -1589,50 +1402,14 @@ public partial class SquadCombat
         return true;
     }
     void TryFormedAttack(
-        SoldierController attacker,
-        SoldierController target,
-        WeaponProfile weaponProfile,
-        MeleeCombatStats meleeStats,
-        RangedCombatStats rangedStats,
-        bool isRangedWeapon,
-        float attackInterval)
+        SoldierController attacker, SoldierController target, WeaponProfile weaponProfile,
+        MeleeCombatStats meleeStats, RangedCombatStats rangedStats, bool isRangedWeapon, float attackInterval)
     {
-        if (attacker == null || target == null)
+        if (attacker == null || target == null) return;
+        if (isRangedWeapon && (!HasRangedAmmunition || !IsTargetSquadWithinRangedFiringArc(rangedStats.attackRangeArc)))
             return;
-
-        if (isRangedWeapon)
-        {
-            if (!HasRangedAmmunition)
-                return;
-
-            if (!IsTargetSquadWithinRangedFiringArc(rangedStats.attackRangeArc))
-                return;
-        }
-
-        bool beganAttack =
-            attacker.TryBeginAction(SoldierActionState.Attack);
-
-        if (!beganAttack)
-            return;
-
-        float randInterval = Random.Range(squadCombatProfile.attackIntervalRandomMin, squadCombatProfile.attackIntervalRandomMax);
-        
-        formedAttackTimers[attacker] =
-            Mathf.Max(0.05f, attackInterval + randInterval); // NEW: added randomized attack interval
-
-        if (isRangedWeapon)
-        {
-            BeginRangedAttack(
-                attacker,
-                target,
-                weaponProfile);
-
-            return;
-        }
-
-        // Melee damage is not resolved here.
-        // Snapshot the committed target and wait for AttackImpact.
-        meleePendingTargets[attacker] = target;
+        float randomInterval = Random.Range(squadCombatProfile.attackIntervalRandomMin, squadCombatProfile.attackIntervalRandomMax);
+        attacker.Combat.TryAttack(target, weaponProfile, Mathf.Max(0.05f, attackInterval + randomInterval));
     }
     void ResolveMeleeHit(
         SoldierController attacker,
@@ -1653,17 +1430,9 @@ public partial class SquadCombat
         if (!damageResult.didHit)
             return;
 
-        int appliedDamage = target.Health.TakeDamage(
-            damageResult.normalDamage,
-            damageResult.armorPiercingDamage);
-
-        if (appliedDamage > 0)
-            GameEvents.CombatDamageDealt(attacker, target, appliedDamage);
-
+        CombatResolver.ApplyDamage(attacker, target, damageResult.normalDamage, damageResult.armorPiercingDamage);
         ApplyMeleeHitImpulse(attacker, target);
-
-        if (target.IsAlive)
-            target.TryBeginAction(SoldierActionState.HitReact);
+        if (target.IsAlive) target.TryBeginAction(SoldierActionState.HitReact);
     }
     void ApplyMeleeHitImpulse(
         SoldierController attacker,
@@ -1688,103 +1457,30 @@ public partial class SquadCombat
             squadCombatProfile.meleeHitImpulseMagnitude,
             squadCombatProfile.meleeHitImpulseDuration);
     }
-    public void ResolveSoldierAttackImpact(SoldierController attacker)
+    internal void ResolveCommittedMelee(SoldierController attacker, SoldierController target, MeleeCombatStats meleeStats, bool charge)
     {
-        if (attacker == null)
-            return;
-
-        if (attacker.ActionState != SoldierActionState.Attack)
+        if (attacker == null || !attacker.IsAlive || !IsValidFormedTarget(target)) return;
+        // Preserve charge follow-through: do not discard a committed charge swipe
+        // just because the two moving bodies have separated during windup.
+        if (!charge)
         {
-            ClearPendingMeleeAttack(attacker);
-            return;
+            Vector3 offset = target.transform.position - attacker.transform.position;
+            offset.y = 0f;
+            float reach = Mathf.Max(0.1f, meleeStats.attackRange + squadCombatProfile.immediateContactRangePadding);
+            if (offset.sqrMagnitude > reach * reach) return;
         }
+        ResolveMeleeHit(attacker, target, meleeStats);
+    }
 
-        if (!meleePendingTargets.TryGetValue(
-                attacker,
-                out SoldierController target))
+    /// <summary>Dispose the previous tactical context, preserving only explicitly retained work.</summary>
+    void ClearFormedCombatRuntimeState(bool keepDisengagement = false, bool keepAttack = false)
+    {
+        if (roster == null) return;
+        foreach (SoldierController soldier in roster.Soldiers)
         {
-            return;
+            if (soldier == null) continue;
+            soldier.Combat.ResetTacticalState(keepDisengagement, keepAttack);
         }
-
-        // Consume first so duplicate AttackImpact animation events cannot hit twice.
-        ClearPendingMeleeAttack(attacker);
-
-        if (target == null || !target.IsAlive)
-            return;
-
-        WeaponProfile weaponProfile = GetWeaponProfile(attacker);
-
-        MeleeCombatStats meleeStats = attacker.Stats != null
-            ? attacker.Stats.melee
-            : weaponProfile != null
-                ? weaponProfile.melee
-                : MeleeCombatStats.Default;
-
-        ResolveMeleeHit(
-            attacker,
-            target,
-            meleeStats);
-    }
-    void ClearPendingMeleeAttack(SoldierController soldier)
-    {
-        if (soldier == null)
-            return;
-
-        meleePendingTargets.Remove(soldier);
-    }
-    public void HandleSoldierActionCompleted(
-        SoldierController soldier,
-        SoldierActionState completedAction)
-    {
-        if (completedAction != SoldierActionState.Attack)
-            return;
-
-        ClearPendingMeleeAttack(soldier);
-
-        // Leave your existing projectile cleanup here unchanged.
-        ClearPendingProjectile(soldier);
-    }
-    public void HandleSoldierActionInterrupted(
-        SoldierController soldier,
-        SoldierActionState interruptedAction,
-        SoldierActionState newAction)
-    {
-        if (interruptedAction != SoldierActionState.Attack)
-            return;
-
-        ClearPendingMeleeAttack(soldier);
-
-        // Leave your existing projectile cleanup here unchanged.
-        ClearPendingProjectile(soldier);
-    }
-    void ClearFormedCombatRuntimeState(
-        bool clearAttackTimers,
-        bool clearCombatLocks = true)
-    {
-        formedTargets.Clear();
-        formedTargetRefreshTimers.Clear();
-        formedReserveSideStepTimers.Clear();
-        formedReserveBlockedSitTimers.Clear();
-        formedReserveBlockedSoldiers.Clear();
-        formedReserveSideStepDestinations.Clear();
-        formedReserveBehindFriendlySearchTimers.Clear();
-        formedReserveBehindFriendlyDestinations.Clear();
-
-        meleeActiveAttackerCombatLockTargets.Clear();
-
-        if (clearCombatLocks)
-        {
-            meleeAttackerCombatLockTimers.Clear();
-            meleeAttackerCombatLockTargets.Clear();
-        }
-
-        meleePendingTargets.Clear();
-        
-        rangedPendingProjectileTargets.Clear();
-        rangedPendingProjectileWeapons.Clear();
-
-        if (clearAttackTimers)
-            formedAttackTimers.Clear();
     }
     WeaponProfile GetWeaponProfile(SoldierController soldier)
     {

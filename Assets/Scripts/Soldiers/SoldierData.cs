@@ -34,6 +34,14 @@ public class SoldierData : ScriptableObject
     [Tooltip("Optional ranged capability. Leave empty for a unit that cannot perform ranged attacks.")]
     public WeaponProfile rangedWeaponProfile;
 
+    [Header("Attack Timing (simulation seconds)")]
+    [Min(0f)] public float meleeWindup = 0.35f;
+    [Min(0f)] public float meleeRecovery = 0.45f;
+    [Min(0f)] public float rangedWindup = 0.65f;
+    [Min(0f)] public float rangedRecovery = 0.45f;
+    [Min(0f)] public float chargeWindup = 0.15f;
+    [Min(0f)] public float chargeRecovery = 0.35f;
+
     [Header("Combat Reaction")]
     [Tooltip("Gameplay lock duration after this soldier begins a HitReact. The animation may finish independently; gameplay no longer depends on an animation-end event.")]
     [Min(0f)] public float hitReactLockDuration = 1.0f;

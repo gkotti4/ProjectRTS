@@ -38,14 +38,17 @@ public partial class SquadCombat : MonoBehaviour
     private SquadController targetSquad;
     private Vector3 combatContactDirection = Vector3.forward;
     private SquadCombatStyle currentCombatStyle = SquadCombatStyle.Melee;
-    private SquadCombatExecutionMode currentCombatExecutionMode = SquadCombatExecutionMode.Formed;
     private SquadEngagementReason currentEngagementType = SquadEngagementReason.None;
 
     // Passive stance engagements remember where the squad was guarding before it
     // autonomously left position. Explicit player attack orders never use this home.
-    private bool autoEngagementHasGuardPosition = false;
-    private Vector3 autoEngagementGuardPosition = Vector3.zero;
-    private Vector3 autoEngagementGuardFacing = Vector3.forward;
+    private struct GuardPosition
+    {
+        public Vector3 position;
+        public Vector3 facing;
+    }
+    private GuardPosition? engagementGuard;
+    public Vector3? AutoEngagementGuardPosition => engagementGuard?.position;
 
     // -----------------------------------------------------------------------------
     // Runtime Timers
@@ -55,9 +58,6 @@ public partial class SquadCombat : MonoBehaviour
     // A normal move order temporarily owns the squad over passive auto-targeting.
     // The grace timer is consumed only after the squad reaches Idle, so long move
     // orders do not lose their disengage window while traveling or reforming.
-    private const float autoTargetMoveOrderGraceDuration = 0.50f;
-    private bool autoTargetMoveOrderSuppressed = false;
-    private float autoTargetMoveOrderGraceTimer = 0f;
     private float approachRefreshTimer = 0f;
     private float approachEngagementSettleTimer = 0f;
     // -----------------------------------------------------------------------------
@@ -120,7 +120,7 @@ public partial class SquadCombat : MonoBehaviour
     // -----------------------------------------------------------------------------
     public SquadController TargetSquad => targetSquad;
     public SquadCombatStyle CurrentCombatStyle => currentCombatStyle;
-    public SquadCombatExecutionMode CurrentCombatExecutionMode => currentCombatExecutionMode;
+    public SquadCombatExecutionMode CurrentCombatExecutionMode => SquadCombatExecutionMode.Formed;
     public SquadEngagementReason CurrentEngagementType => currentEngagementType;
     public bool FormationChargeEnabled => formationChargeEnabled;
 
@@ -214,9 +214,6 @@ public partial class SquadCombat : MonoBehaviour
     /// Receives a direct ordered attack against a specific squad.
     public void OrderAttack(SquadController target)
     {
-        // An explicit attack order supersedes any temporary suppression created by
-        // a previous move order. Passive scans still respect that suppression.
-        ClearMoveOrderAutoTargetSuppression();
         OrderAttack(target, SquadEngagementReason.OrderedAttack);
     }
 
@@ -231,6 +228,8 @@ public partial class SquadCombat : MonoBehaviour
         if (!CanAttack(target))
             return;
 
+        if (engagementType == SquadEngagementReason.OrderedAttack)
+            ResetEngagement(false);
         if (IsAutonomousStanceEngagement(engagementType))
             CaptureAutoEngagementGuardPosition();
 
@@ -239,7 +238,7 @@ public partial class SquadCombat : MonoBehaviour
         currentEngagementType = engagementType;
         approachRefreshTimer = 0f;
 
-        ClearFormedCombatRuntimeState(clearAttackTimers: false);
+        ClearFormedCombatRuntimeState();
 
         // Ordered melee attacks must get first chance to enter the charge state.
         // Normal engagement range can overlap the authored charge-start range, so
@@ -266,7 +265,7 @@ public partial class SquadCombat : MonoBehaviour
         if (!HasCombatProfile())
             return;
 
-        if (!CanRespondToEngagement(attacker))
+        if (!CanRespondToEngagement(attacker) || !IsCloseEnoughToStartEngagement(attacker))
             return;
 
         targetSquad = attacker;
@@ -277,19 +276,17 @@ public partial class SquadCombat : MonoBehaviour
 
         CaptureAutoEngagementGuardPosition();
 
-        ClearFormedCombatRuntimeState(clearAttackTimers: false);
-
-        if (!IsCloseEnoughToStartEngagement(targetSquad))
-            return;
+        ClearFormedCombatRuntimeState();
 
         BeginEngagement(notifyTarget: false);
     }
 
     /// Clears squad-level and soldier-level combat state.
-    public void ClearTargets()
+    public void ClearTargets() => ResetEngagement(false);
+
+    void ResetEngagement(bool keepDisengagement)
     {
-        autoEngagementHasGuardPosition = false; // bug fix for: units remembering there position when spotting units.
-        
+        engagementGuard = null;
         targetSquad = null;
         ResetActiveCombatModeToAuthoredDefaults();
         currentEngagementType = SquadEngagementReason.None;
@@ -300,6 +297,14 @@ public partial class SquadCombat : MonoBehaviour
         rangedInitialFireSettleTimer = 0f;
         rangedSetupRequired = false;
         rangedSetupInitialized = false;
+        ResetChargeRuntime();
+
+        ClearFormedCombatRuntimeState(keepDisengagement);
+        ClearSoldierCombatStates(preserveCombatLockedSoldiers: keepDisengagement);
+    }
+
+    void ResetChargeRuntime()
+    {
         formationChargeContactReached = false;
         formationChargeTimer = 0f;
         formationChargeLockedDirection = Vector3.forward;
@@ -313,9 +318,6 @@ public partial class SquadCombat : MonoBehaviour
         formationChargeLeadSoldiers.Clear();
         formationChargeLeadCandidates.Clear();
         formationChargeAttackStartedSoldiers.Clear();
-
-        ClearFormedCombatRuntimeState(clearAttackTimers: true);
-        ClearSoldierCombatStates();
     }
 
     /// Ticks auto-scan behavior while idle.
@@ -578,52 +580,6 @@ public partial class SquadCombat : MonoBehaviour
 
     #endregion
 
-    #region Move Order Combat Ownership
-
-    /// <summary>
-    /// Gives an explicit normal move order temporary priority over passive auto-target
-    /// scanning. Suppression lasts for the entire move/reform and then for a short
-    /// grace period after the squad reaches Idle.
-    /// </summary>
-    public void BeginMoveOrderAutoTargetSuppression()
-    {
-        autoTargetMoveOrderSuppressed = true;
-        autoTargetMoveOrderGraceTimer = autoTargetMoveOrderGraceDuration;
-    }
-
-    void ClearMoveOrderAutoTargetSuppression()
-    {
-        autoTargetMoveOrderSuppressed = false;
-        autoTargetMoveOrderGraceTimer = 0f;
-    }
-
-    bool IsMoveOrderAutoTargetSuppressed()
-    {
-        if (!autoTargetMoveOrderSuppressed)
-            return false;
-
-        if (squad == null)
-        {
-            ClearMoveOrderAutoTargetSuppression();
-            return false;
-        }
-
-        // TickIdleScan also runs while Reforming. Keep suppression fully active until
-        // the normal move/reform pipeline has genuinely settled back to Idle.
-        if (squad.State != SquadState.Idle)
-            return true;
-
-        autoTargetMoveOrderGraceTimer -= Time.deltaTime;
-
-        if (autoTargetMoveOrderGraceTimer > 0f)
-            return true;
-
-        ClearMoveOrderAutoTargetSuppression();
-        return false;
-    }
-
-    #endregion
-
     #region Engagement Flow
 
     void TickScan()
@@ -806,18 +762,7 @@ public partial class SquadCombat : MonoBehaviour
 
         approachEngagementSettleTimer = 0f;
         approachRefreshTimer = 0f;
-        formationChargeImpactedTargets.Clear();
-        formationChargeShockDamagedTargets.Clear();
-        formationChargeNotifiedSquads.Clear();
-        formationChargeCurrentContacts.Clear();
-        formationChargeLeadSoldiers.Clear();
-        formationChargeLeadCandidates.Clear();
-        formationChargeAttackStartedSoldiers.Clear();
-        formationChargeSoldierRuntime.Clear();
-        formationChargeContactReached = false;
-        formationChargeLockedDirection = Vector3.forward;
-        formationChargeFollowThroughStartCenter = Vector3.zero;
-        formationChargeFollowThroughDestination = Vector3.zero;
+        ResetChargeRuntime();
         formationChargeTimer = Mathf.Max(
             0.01f,
             squadCombatProfile.chargeMaximumDuration);
@@ -1096,15 +1041,7 @@ public partial class SquadCombat : MonoBehaviour
         if (normalDamage <= 0 && armorPiercingDamage <= 0)
             return;
 
-        int appliedDamage = enemy.Health.TakeDamage(
-            normalDamage,
-            armorPiercingDamage);
-
-        if (appliedDamage > 0)
-            GameEvents.CombatDamageDealt(charger, enemy, appliedDamage);
-
-        if (enemy.IsAlive)
-            enemy.TryBeginAction(SoldierActionState.HitReact);
+        CombatResolver.ApplyDamage(charger, enemy, normalDamage, armorPiercingDamage, hitReact: true);
     }
 
     Vector3 ResolveFormationChargeImpactDirection(SoldierController charger)
@@ -1314,25 +1251,11 @@ public partial class SquadCombat : MonoBehaviour
             if (target == null)
                 continue;
 
-            bool beganAttack = attacker.TryBeginAction(
-                SoldierActionState.Attack,
-                allowMovementDuringAttack: true);
-
-            if (!beganAttack)
-                continue;
-
-            formationChargeAttackStartedSoldiers.Add(attacker);
-            meleePendingTargets[attacker] = target;
-
-            // Preserve normal melee cadence after the opening charge strike so the
-            // soldier does not immediately chain a second normal attack on settle.
             float randomInterval = Random.Range(
-                squadCombatProfile.attackIntervalRandomMin,
-                squadCombatProfile.attackIntervalRandomMax);
-
-            formedAttackTimers[attacker] = Mathf.Max(
-                0.05f,
-                attackInterval + randomInterval);
+                squadCombatProfile.attackIntervalRandomMin, squadCombatProfile.attackIntervalRandomMax);
+            if (attacker.Combat.TryAttack(target, attacker.ActiveWeaponProfile,
+                    Mathf.Max(0.05f, attackInterval + randomInterval), charge: true))
+                formationChargeAttackStartedSoldiers.Add(attacker);
         }
     }
 
@@ -1534,7 +1457,8 @@ public partial class SquadCombat : MonoBehaviour
                 squadCombatProfile.rangedInitialFireSettleTime;
         }
 
-        ClearFormedCombatRuntimeState(clearAttackTimers: false);
+        ClearFormedCombatRuntimeState(keepAttack: squad.State == SquadState.Charging);
+        ResetChargeRuntime();
 
         if (squad != null)
             squad.SetState(SquadState.InCombat);
@@ -1604,7 +1528,7 @@ public partial class SquadCombat : MonoBehaviour
     void EndCurrentEngagement()
     {
         if (IsAutonomousStanceEngagement(currentEngagementType) &&
-            autoEngagementHasGuardPosition)
+            engagementGuard.HasValue)
         {
             ReturnToAutoEngagementGuardPosition();
             return;
@@ -1615,7 +1539,7 @@ public partial class SquadCombat : MonoBehaviour
 
     void EndCombatAndReform()
     {
-        autoEngagementHasGuardPosition = false;
+        engagementGuard = null;
 
         ClearTargets();
 
@@ -1636,10 +1560,10 @@ public partial class SquadCombat : MonoBehaviour
 
     void CaptureAutoEngagementGuardPosition()
     {
-        if (squad == null || autoEngagementHasGuardPosition)
+        if (squad == null || engagementGuard.HasValue)
             return;
 
-        autoEngagementGuardPosition = squad.transform.position;
+        Vector3 guardPosition = TryGetLivingSoldierCenter(roster, out Vector3 center) ? center : squad.transform.position;
 
         Vector3 facing = movement != null
             ? movement.DesiredFacing
@@ -1650,8 +1574,7 @@ public partial class SquadCombat : MonoBehaviour
         if (facing.sqrMagnitude <= 0.0001f)
             facing = Vector3.forward;
 
-        autoEngagementGuardFacing = facing.normalized;
-        autoEngagementHasGuardPosition = true;
+        engagementGuard = new GuardPosition { position = guardPosition, facing = facing.normalized };
     }
 
     bool IsAutonomousStanceEngagement(SquadEngagementReason engagementType)
@@ -1672,7 +1595,7 @@ public partial class SquadCombat : MonoBehaviour
 
     bool HasExceededAutoEngagementPursuitLeash()
     {
-        if (!autoEngagementHasGuardPosition ||
+        if (!engagementGuard.HasValue ||
             !IsAutonomousStanceEngagement(currentEngagementType) ||
             squad == null)
         {
@@ -1686,7 +1609,7 @@ public partial class SquadCombat : MonoBehaviour
                 ? livingCenter
                 : squad.transform.position;
 
-        Vector3 offset = currentPosition - autoEngagementGuardPosition;
+        Vector3 offset = currentPosition - engagementGuard.Value.position;
         offset.y = 0f;
 
         return offset.sqrMagnitude > leashRange * leashRange;
@@ -1694,16 +1617,16 @@ public partial class SquadCombat : MonoBehaviour
 
     void ReturnToAutoEngagementGuardPosition()
     {
-        if (!autoEngagementHasGuardPosition)
+        if (!engagementGuard.HasValue)
         {
             EndCombatAndReform();
             return;
         }
 
-        Vector3 guardPosition = autoEngagementGuardPosition;
-        Vector3 guardFacing = autoEngagementGuardFacing;
+        Vector3 guardPosition = engagementGuard.Value.position;
+        Vector3 guardFacing = engagementGuard.Value.facing;
 
-        autoEngagementHasGuardPosition = false;
+        engagementGuard = null;
 
         ClearTargets();
 
@@ -1747,11 +1670,9 @@ public partial class SquadCombat : MonoBehaviour
                 continue;
 
             if (preserveCombatLockedSoldiers &&
-                IsSoldierCombatLocked(soldier) &&
-                meleeAttackerCombatLockTargets.TryGetValue(
-                    soldier,
-                    out SoldierController lockTarget))
+                IsSoldierCombatLocked(soldier))
             {
+                SoldierController lockTarget = soldier.Combat.DisengagementTarget;
                 soldier.SetCombatRole(SoldierRole.Frontline);
                 soldier.SetCombatTarget(lockTarget);
                 soldier.Stop();
@@ -1797,6 +1718,12 @@ public partial class SquadCombat : MonoBehaviour
         if (squad != null && squad.Morale != null && squad.Morale.IsRoutingOrRouted)
             return false;
 
+        if (squad == null ||
+            (squad.CurrentOrder != SquadController.OrderKind.None && squad.CurrentOrder != SquadController.OrderKind.AttackMove))
+            return false;
+        if (squad.State != SquadState.Idle && squad.State != SquadState.Reforming &&
+            squad.State != SquadState.AttackMoving)
+            return false;
         return CanAttack(attacker);
     }
 
@@ -1842,7 +1769,7 @@ public partial class SquadCombat : MonoBehaviour
         if (squad == null || roster == null || !roster.HasLivingSoldiers)
             return false;
 
-        if (IsMoveOrderAutoTargetSuppressed())
+        if (squad.CurrentOrder != SquadController.OrderKind.None && squad.CurrentOrder != SquadController.OrderKind.AttackMove)
             return false;
 
         return true;
@@ -1869,11 +1796,15 @@ public partial class SquadCombat : MonoBehaviour
 
         float bestDistanceSqr = range * range;
 
+        if (!TryGetBodyBounds(roster, out Bounds sourceBounds)) return false;
         foreach (SquadController candidate in SquadManager.Instance.Squads)
         {
             if (!CanAttack(candidate))
                 continue;
 
+            if (!TryGetBodyBounds(candidate.Roster, out Bounds candidateBounds) ||
+                BodyBoundsSeparationSqr(sourceBounds, candidateBounds) > bestDistanceSqr)
+                continue;
             if (!TryGetClosestLivingSoldierDistanceSqr(
                     roster,
                     candidate.Roster,
@@ -1909,10 +1840,37 @@ public partial class SquadCombat : MonoBehaviour
 
         // Force soldiers to reconsider local enemy assignments under the new
         // primary target while preserving attack cooldowns/action state.
-        formedTargets.Clear();
-        formedTargetRefreshTimers.Clear();
+        foreach (SoldierController soldier in roster.Soldiers)
+            if (soldier != null)
+            {
+                soldier.ClearCombatTarget();
+                soldier.Combat.TargetRefreshTimer = 0f;
+            }
 
         return true;
+    }
+
+    static bool TryGetBodyBounds(SquadRoster source, out Bounds bounds)
+    {
+        bounds = default;
+        if (source == null) return false;
+        bool found = false;
+        foreach (SoldierController soldier in source.Soldiers)
+        {
+            if (soldier == null || !soldier.IsAlive) continue;
+            Vector3 position = soldier.transform.position;
+            position.y = 0f;
+            if (!found) { bounds = new Bounds(position, Vector3.zero); found = true; }
+            else bounds.Encapsulate(position);
+        }
+        return found;
+    }
+
+    static float BodyBoundsSeparationSqr(Bounds a, Bounds b)
+    {
+        float x = Mathf.Max(0f, Mathf.Max(a.min.x - b.max.x, b.min.x - a.max.x));
+        float z = Mathf.Max(0f, Mathf.Max(a.min.z - b.max.z, b.min.z - a.max.z));
+        return x * x + z * z;
     }
 
     bool TryGetClosestLivingSoldierDistanceSqr(
@@ -1988,7 +1946,6 @@ public partial class SquadCombat : MonoBehaviour
     void ResetActiveCombatModeToAuthoredDefaults()
     {
         currentCombatStyle = ResolveCombatStyle();
-        currentCombatExecutionMode = ResolveCombatExecutionMode();
     }
 
     SquadCombatStyle ResolveCombatStyle()
@@ -1997,14 +1954,6 @@ public partial class SquadCombat : MonoBehaviour
             ? data.defaultCombatStyle
             : SquadCombatStyle.Melee;
     }
-
-    SquadCombatExecutionMode ResolveCombatExecutionMode()
-    {
-        return data != null
-            ? data.defaultCombatExecutionMode
-            : SquadCombatExecutionMode.Formed;
-    }
-
 
     float GetEffectiveApproachStopDistance()
     {

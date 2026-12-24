@@ -10,8 +10,9 @@ public class SquadHealth : MonoBehaviour
     private SquadRoster roster;
     private SquadData data;
     private bool isInitialized = false;
-    private bool isEliminatingSquad = false;
+
     private readonly HashSet<SoldierHealth> subscribedHealth = new HashSet<SoldierHealth>();
+    private readonly List<SoldierHealth> staleHealth = new List<SoldierHealth>();
 
     public int CurrentHealth { get; private set; }
     public int MaxHealth { get; private set; }
@@ -36,7 +37,11 @@ public class SquadHealth : MonoBehaviour
         // Do not listen to roster changes until Initialize() has established the
         // stable MaxHealth / TotalSoldiers denominators.
         if (isInitialized)
+        {
             SubscribeToRoster();
+            RefreshSubscriptions();
+            Recalculate();
+        }
     }
 
     void OnDisable()
@@ -49,7 +54,6 @@ public class SquadHealth : MonoBehaviour
                 continue;
 
             health.OnHealthChanged -= HandleSoldierHealthChanged;
-            health.OnDied -= HandleSoldierDied;
         }
 
         subscribedHealth.Clear();
@@ -88,21 +92,16 @@ public class SquadHealth : MonoBehaviour
         Recalculate();
     }
 
+    /// <summary>Capacity uses the authorized starting strength, never the remaining corpse objects.</summary>
     public void RefreshMaximumHealthFromRoster()
     {
-        if (!isInitialized || roster == null)
-            return;
-
-        MaxHealth = 0;
-
+        if (!isInitialized || roster == null) return;
         foreach (SoldierController soldier in roster.Soldiers)
         {
-            if (soldier == null || soldier.Health == null)
-                continue;
-
-            MaxHealth += soldier.Health.MaxHealth;
+            if (soldier == null || !soldier.IsAlive || soldier.Health == null) continue;
+            MaxHealth = TotalSoldiers * soldier.Health.MaxHealth;
+            break;
         }
-
         Recalculate();
     }
 
@@ -139,22 +138,22 @@ public class SquadHealth : MonoBehaviour
         Recalculate();
     }
 
-    void HandleSoldierDied(SoldierHealth health)
-    {
-        if (!isInitialized)
-            return;
-
-        Recalculate();
-    }
-
     void RefreshSubscriptions()
     {
         if (!isInitialized || roster == null)
             return;
 
+        staleHealth.Clear();
+        foreach (SoldierHealth health in subscribedHealth)
+            if (health == null || !health.IsAlive) staleHealth.Add(health);
+        foreach (SoldierHealth health in staleHealth)
+        {
+            if (health != null) health.OnHealthChanged -= HandleSoldierHealthChanged;
+            subscribedHealth.Remove(health);
+        }
         foreach (SoldierController soldier in roster.Soldiers)
         {
-            if (soldier == null || soldier.Health == null)
+            if (soldier == null || !soldier.IsAlive || soldier.Health == null)
                 continue;
 
             SoldierHealth health = soldier.Health;
@@ -163,7 +162,6 @@ public class SquadHealth : MonoBehaviour
                 continue;
 
             health.OnHealthChanged += HandleSoldierHealthChanged;
-            health.OnDied += HandleSoldierDied;
 
             subscribedHealth.Add(health);
         }
@@ -171,7 +169,7 @@ public class SquadHealth : MonoBehaviour
 
     void Recalculate()
     {
-        if (!isInitialized || isEliminatingSquad)
+        if (!isInitialized)
             return;
 
         CurrentHealth = 0;
@@ -194,16 +192,11 @@ public class SquadHealth : MonoBehaviour
                 LivingSoldiers++;
         }
 
-        if (ShouldEliminateSquad())
-        {
-            EliminateRemainingSoldiers();
-            return;
-        }
 
         OnSquadHealthChanged?.Invoke(this);
     }
 
-    bool ShouldEliminateSquad()
+    public bool ShouldEliminateSquad()
     {
         // MaxHealth and TotalSoldiers are stable starting-roster denominators.
         // Never evaluate early-elimination rules until they are valid.
@@ -233,22 +226,5 @@ public class SquadHealth : MonoBehaviour
         return healthThresholdReached || manpowerThresholdReached;
     }
 
-    void EliminateRemainingSoldiers()
-    {
-        if (roster == null || isEliminatingSquad)
-            return;
 
-        isEliminatingSquad = true;
-
-        foreach (SoldierController soldier in roster.Soldiers)
-        {
-            if (soldier == null || soldier.Health == null || !soldier.Health.IsAlive)
-                continue;
-
-            soldier.Health.Kill();
-        }
-
-        isEliminatingSquad = false;
-        Recalculate();
-    }
 }

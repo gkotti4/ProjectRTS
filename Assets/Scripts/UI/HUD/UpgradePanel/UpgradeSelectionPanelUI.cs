@@ -34,8 +34,7 @@ public class UpgradeSelectionPanelUI : MonoBehaviour
     private readonly List<UpgradeCardUI> spawnedCards =
         new List<UpgradeCardUI>();
 
-    private readonly List<UpgradeData> validUpgradeBuffer =
-        new List<UpgradeData>();
+    private readonly UpgradeRewardSelection legacyRewardSelection = new UpgradeRewardSelection();
 
     private bool selectionCommitted = false;
 
@@ -68,46 +67,31 @@ public class UpgradeSelectionPanelUI : MonoBehaviour
     public bool ShowUpgradeChoices(IReadOnlyList<UpgradeData> pool,
         System.Action<UpgradeData> onSelected, int maxChoices)
     {
+        FactionInstance faction = GameManager.Instance != null ? GameManager.Instance.PlayerFaction : null;
+        return ShowOffer(legacyRewardSelection.Draw(pool, faction, maxChoices), faction, onSelected);
+    }
+
+    /// <summary>Display an existing gameplay offer; never roll or apply rewards here.</summary>
+    public bool ShowOffer(IReadOnlyList<UpgradeData> offer, FactionInstance faction,
+        System.Action<UpgradeData> onSelected)
+    {
         ClearCards();
         selectionCommitted = false;
-
         if (cardContainer == null || upgradeCardPrefab == null || onSelected == null ||
-            !TryBuildValidUpgradePool(pool))
+            faction == null || offer == null || offer.Count == 0)
         {
             SetPanelVisible(false);
             return false;
         }
-
-        // The shared scene keeps this panel inactive until an offer exists.
         gameObject.SetActive(true);
         enabled = true;
-        if (!isActiveAndEnabled)
-            return false;
-
-        int choiceCount = Mathf.Min(
-            Mathf.Max(1, maxChoices),
-            validUpgradeBuffer.Count);
-
-        Shuffle(validUpgradeBuffer);
-
-        FactionInstance playerFaction = GameManager.Instance.PlayerFaction;
-
-        for (int index = 0; index < choiceCount; index++)
+        if (!isActiveAndEnabled) return false;
+        foreach (UpgradeData upgrade in offer)
         {
-            UpgradeData upgrade = validUpgradeBuffer[index];
-
-            UpgradeCardUI card = Instantiate(
-                upgradeCardPrefab,
-                cardContainer);
-
-            card.Initialize(
-                upgrade,
-                playerFaction.GetUpgradeStackCount(upgrade),
-                onSelected);
-
+            UpgradeCardUI card = Instantiate(upgradeCardPrefab, cardContainer);
+            card.Initialize(upgrade, faction.GetUpgradeStackCount(upgrade), onSelected);
             spawnedCards.Add(card);
         }
-
         SetPanelVisible(spawnedCards.Count > 0);
         return spawnedCards.Count > 0;
     }
@@ -117,55 +101,6 @@ public class UpgradeSelectionPanelUI : MonoBehaviour
         SetPanelVisible(false);
         ClearCards();
         selectionCommitted = false;
-    }
-
-    #endregion
-
-    #region Choice Generation
-
-    bool TryBuildValidUpgradePool(IReadOnlyList<UpgradeData> rewardPool)
-    {
-        validUpgradeBuffer.Clear();
-        if (GameManager.Instance == null || GameManager.Instance.PlayerFaction == null)
-            return false;
-
-        if (rewardPool == null || rewardPool.Count == 0)
-            return false;
-
-        FactionInstance playerFaction = GameManager.Instance.PlayerFaction;
-
-        for (int index = 0; index < rewardPool.Count; index++)
-        {
-            UpgradeData upgrade = rewardPool[index];
-
-            if (upgrade == null)
-                continue;
-
-            // Squad-local rewards need a separate "which squad?" selection step.
-            if (upgrade.scope != UpgradeScope.Faction)
-                continue;
-
-            if (!playerFaction.CanApplyUpgrade(upgrade))
-                continue;
-
-            if (validUpgradeBuffer.Contains(upgrade))
-                continue;
-
-            validUpgradeBuffer.Add(upgrade);
-        }
-
-        return validUpgradeBuffer.Count > 0;
-    }
-
-    void Shuffle(List<UpgradeData> upgrades)
-    {
-        for (int index = upgrades.Count - 1; index > 0; index--)
-        {
-            int swapIndex = Random.Range(0, index + 1);
-
-            (upgrades[index], upgrades[swapIndex]) =
-                (upgrades[swapIndex], upgrades[index]);
-        }
     }
 
     #endregion

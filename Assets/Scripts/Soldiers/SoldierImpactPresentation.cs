@@ -194,7 +194,6 @@ public class SoldierImpactPresentation : MonoBehaviour
             rotationDegrees);
         impactLaunchDirectionWorld = worldDirection;
 
-        soldierController.ApplyImpactMovementLock(duration);
         return true;
     }
 

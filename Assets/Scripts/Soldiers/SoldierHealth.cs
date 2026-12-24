@@ -21,6 +21,9 @@ public class SoldierHealth : MonoBehaviour
     private int currentHealth;
     private int maxHealth;
     private int armor;
+    private float regenerationPerSecond;
+    private float healingMultiplier = 1f;
+    private float regenerationRemainder;
 
     private bool isDead = false;
 
@@ -37,6 +40,9 @@ public class SoldierHealth : MonoBehaviour
         maxHealth = Mathf.Max(1, stats.maxHealth);
         armor = Mathf.Max(0, resolvedArmor);
         currentHealth = maxHealth;
+        regenerationPerSecond = Mathf.Max(0f, stats.healthRegenerationPerSecond);
+        healingMultiplier = Mathf.Max(0f, stats.healingReceivedMultiplier);
+        regenerationRemainder = 0f;
         isDead = false;
         OnHealthChanged?.Invoke(this);
     }
@@ -50,7 +56,10 @@ public class SoldierHealth : MonoBehaviour
         maxHealth = Mathf.Max(1, stats.maxHealth);
         armor = Mathf.Max(0, resolvedArmor);
 
-        if (isDead)
+        regenerationPerSecond = Mathf.Max(0f, stats.healthRegenerationPerSecond);
+        healingMultiplier = Mathf.Max(0f, stats.healingReceivedMultiplier);
+
+        if (!IsAlive)
             currentHealth = 0;
         else if (preserveHealthPercent)
             currentHealth = Mathf.Clamp(Mathf.RoundToInt(maxHealth * previousPercent), 1, maxHealth);
@@ -75,43 +84,54 @@ public class SoldierHealth : MonoBehaviour
         int appliedDamage = Mathf.Min(currentHealth, totalDamage);
 
         currentHealth -= appliedDamage;
+        bool killed = currentHealth <= 0;
+        if (killed) isDead = true;
 
         OnHealthChanged?.Invoke(this);
         OnDamaged?.Invoke(this, appliedDamage);
-
-        if (currentHealth <= 0)
-            Die();
+        if (killed) OnDied?.Invoke(this);
 
         return appliedDamage;
     }
 
     public void Heal(int amount)
     {
-        if (!IsAlive)
-            return;
+        if (!IsAlive || currentHealth >= maxHealth || amount <= 0) return;
+        ApplyHealing(Mathf.RoundToInt(amount * healingMultiplier));
+    }
 
-        currentHealth = Mathf.Min(maxHealth, currentHealth + Mathf.Max(0, amount));
+    /// <summary>Explicit full recovery for debug/reset tools; does not resurrect.</summary>
+    public void RestoreFullHealth() => ApplyHealing(maxHealth);
+
+    void ApplyHealing(int amount)
+    {
+        if (amount <= 0 || !IsAlive || currentHealth >= maxHealth) return;
+        currentHealth = Mathf.Min(maxHealth, currentHealth + amount);
         OnHealthChanged?.Invoke(this);
+    }
+
+    public void TickRegeneration(float dt)
+    {
+        if (!IsAlive || currentHealth >= maxHealth)
+        {
+            regenerationRemainder = 0f;
+            return;
+        }
+        regenerationRemainder += Mathf.Max(0f, dt) * regenerationPerSecond * healingMultiplier;
+        int whole = Mathf.FloorToInt(regenerationRemainder);
+        if (whole <= 0) return;
+        regenerationRemainder -= whole;
+        ApplyHealing(whole);
     }
 
     public void Kill()
     {
-        if (!IsAlive)
-            return;
-
-        currentHealth = 0;
-        OnHealthChanged?.Invoke(this);
-        Die();
-    }
-
-    void Die()
-    {
-        if (isDead)
-            return;
-
+        if (!IsAlive) return;
         isDead = true;
         currentHealth = 0;
-
+        OnHealthChanged?.Invoke(this);
         OnDied?.Invoke(this);
     }
+
+
 }

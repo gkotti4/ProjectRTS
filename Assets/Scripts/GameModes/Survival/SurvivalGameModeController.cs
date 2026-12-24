@@ -44,18 +44,18 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     [SerializeField] private UpgradeSelectionPanelUI upgradePanel;
     private BattleGameModeController battle;
     private int activeReward;
+    private readonly UpgradeRewardSelection rewardSelection = new UpgradeRewardSelection();
+    private List<UpgradeData> currentOffer = new List<UpgradeData>();
 
 #if UNITY_EDITOR
-    [UnityEditor.MenuItem("Tools/Project RTS/Legacy/Start Survival (Play Mode)")]
+    [UnityEditor.MenuItem("Tools/Project RTS/Start Survival (Play Mode)")]
     static void LaunchFromHub()
     {
         if (!Application.isPlaying || BattleGameModeController.Instance == null ||
             BattleGameModeController.Instance.State != BattleGameState.Setup ||
-            FindFirstObjectByType<SurvivalGameModeController>() != null ||
-            ContractMercenaryUI.Instance == null ||
-            ContractMercenaryUI.Instance.State != ContractMercenaryUIState.CompanyHub)
+            FindFirstObjectByType<SurvivalGameModeController>() != null)
         {
-            Debug.LogWarning("Start Survival from the initial company hub in Play Mode.");
+            Debug.LogWarning("Start Survival in Play Mode while the battle is still in Setup.");
             return;
         }
 
@@ -102,14 +102,6 @@ public sealed class SurvivalGameModeController : MonoBehaviour
             return;
         }
 
-        // Only the running Survival session takes over the shared battle scene.
-        if (ContractMercenaryController.Instance != null)
-            ContractMercenaryController.Instance.enabled = false;
-        if (ContractMercenaryUI.Instance != null)
-        {
-            ContractMercenaryUI.Instance.enabled = false;
-            ContractMercenaryUI.Instance.SetUIState(ContractMercenaryUIState.Battle);
-        }
         foreach (var panel in FindObjectsByType<BattleResultPanelUI>(
                      FindObjectsInactive.Include, FindObjectsSortMode.None))
             panel.enabled = false;
@@ -119,7 +111,10 @@ public sealed class SurvivalGameModeController : MonoBehaviour
 
         battle.OnBattleResolved += HandleResult;
         if (BattleHUDUI.Instance != null)
+        {
+            BattleHUDUI.Instance.SetVisible(true);
             SurvivalHUD.Create(BattleHUDUI.Instance.transform, this);
+        }
 
         BeginWave();
     }
@@ -334,36 +329,42 @@ public sealed class SurvivalGameModeController : MonoBehaviour
 
     void OfferUpgrade()
     {
-        HasPendingUpgradeChoice = upgradePanel != null &&
-            upgradePanel.ShowUpgradeChoices(upgradePool, SelectUpgrade, 3);
+        FactionInstance faction = GameManager.Instance != null ? GameManager.Instance.PlayerFaction : null;
+        currentOffer = rewardSelection.Draw(upgradePool, faction, 3);
+        HasPendingUpgradeChoice = currentOffer.Count > 0;
+        if (HasPendingUpgradeChoice && (upgradePanel == null || !upgradePanel.ShowOffer(currentOffer, faction, SelectUpgrade)))
+        {
+            // An authored offer does not disappear because presentation is missing.
+            Fail("Survival reward panel is missing or not configured. Assign UpgradeSelectionPanelUI.");
+        }
     }
 
     void SelectUpgrade(UpgradeData upgrade)
     {
-        if (State != Phase.Preparation || !HasPendingUpgradeChoice)
-            return;
-
-        // Consume the offer before synchronous faction notifications can re-enter it.
-        upgradePanel.HideUpgradeChoices();
-        var manager = GameManager.Instance;
-        if (manager == null || !manager.TryApplyFactionUpgrade(
-                upgrade, manager.PlayerFaction, UpgradeGrantSource.ScenarioReward))
-        {
-            // Eligibility may have changed since the cards were generated.
-            OfferUpgrade();
-            if (HasPendingUpgradeChoice)
-                return;
-        }
-
+        if (State != Phase.Preparation || !HasPendingUpgradeChoice || !currentOffer.Contains(upgrade)) return;
         HasPendingUpgradeChoice = false;
+        FactionInstance faction = GameManager.Instance != null ? GameManager.Instance.PlayerFaction : null;
+        if (faction == null || !faction.TryApplyUpgrade(upgrade, UpgradeGrantSource.ScenarioReward))
+        {
+            // Keep the same offer if possible rather than silently rerolling it.
+            currentOffer.RemoveAll(item => faction == null || !faction.CanApplyUpgrade(item));
+            HasPendingUpgradeChoice = currentOffer.Count > 0;
+            if (HasPendingUpgradeChoice)
+            {
+                if (upgradePanel == null || !upgradePanel.ShowOffer(currentOffer, faction, SelectUpgrade))
+                    Fail("Unable to redisplay eligible upgrade choices.");
+                return;
+            }
+        }
+        CloseChoice();
         OnUpgradeChoiceResolved?.Invoke();
     }
 
     void CloseChoice()
     {
-        if (HasPendingUpgradeChoice && upgradePanel != null)
-            upgradePanel.HideUpgradeChoices();
+        if (upgradePanel != null) upgradePanel.HideUpgradeChoices();
         HasPendingUpgradeChoice = false;
+        currentOffer.Clear();
     }
 
     void SetState(Phase state)
@@ -371,8 +372,9 @@ public sealed class SurvivalGameModeController : MonoBehaviour
         State = state;
         if (state == Phase.Preparation)
         {
-            OfferUpgrade();
             RecoverSurvivors();
+            OfferUpgrade();
+            if (State != state) return;
         }
         else
             CloseChoice();

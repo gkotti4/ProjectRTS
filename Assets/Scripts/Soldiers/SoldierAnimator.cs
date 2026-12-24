@@ -38,7 +38,6 @@ public class SoldierAnimator : MonoBehaviour
 
     private readonly Dictionary<int, AnimatorControllerParameterType> parameters = new();
     private int locomotionSampleFrame = -1;
-    private int attackEndedFrame = -1;
     private float locomotionReleaseTimer;
     private float reserveRallyAnimationTimer;
     public bool IsMovingVisual { get; private set; }
@@ -137,19 +136,6 @@ public class SoldierAnimator : MonoBehaviour
 
     public void RefreshActiveWeaponParameter() => SetBool(IsUsingRangedWeapon, soldierController != null && soldierController.IsUsingRangedWeapon);
 
-    // Tag every attack state (including draw/release and charge) as Attack.
-    // Wait for outgoing attack states to finish blending before committing again.
-    public bool CanStartAttack()
-    {
-        if (animator == null || !animator.isActiveAndEnabled || !animator.isInitialized || attackEndedFrame == Time.frameCount || !Has(Attack, AnimatorControllerParameterType.Trigger)) return false;
-        for (int layer = 0; layer < animator.layerCount; layer++)
-        {
-            if (animator.GetCurrentAnimatorStateInfo(layer).IsTag("Attack")) return false;
-            if (animator.IsInTransition(layer) && animator.GetNextAnimatorStateInfo(layer).IsTag("Attack")) return false;
-        }
-        return true;
-    }
-
     public void PlayAction(SoldierActionState actionState, bool preserveLocomotion = false)
     {
         if (animator == null) return;
@@ -180,8 +166,7 @@ public class SoldierAnimator : MonoBehaviour
     {
         if (actionState == SoldierActionState.Attack)
         {
-            attackEndedFrame = Time.frameCount;
-            Reset(Attack); Reset(ChargeAttack); SetBool(IsAttacking, false);
+            Reset(Attack); Reset(ChargeAttack); SetBool(IsAttacking, false); Trigger(CancelAttack);
         }
         else if (actionState == SoldierActionState.HitReact) Reset(HitReact);
     }
@@ -190,7 +175,6 @@ public class SoldierAnimator : MonoBehaviour
     {
         if (actionState == SoldierActionState.Attack)
         {
-            attackEndedFrame = Time.frameCount;
             Reset(Attack); Reset(ChargeAttack); SetBool(IsAttacking, false); Trigger(CancelAttack);
         }
         else if (actionState == SoldierActionState.HitReact) Reset(HitReact);
@@ -201,8 +185,8 @@ public class SoldierAnimator : MonoBehaviour
     void Trigger(int hash) { if (Has(hash, AnimatorControllerParameterType.Trigger)) animator.SetTrigger(hash); }
     void Reset(int hash) { if (Has(hash, AnimatorControllerParameterType.Trigger)) animator.ResetTrigger(hash); }
 
-    // Existing clip event names remain unchanged. Only the attack-owning layer
-    // should emit events; do not duplicate them on locomotion/masked layers.
+    // Existing clip event names remain for serialized animation compatibility.
+    // They no longer drive gameplay.
     public void OnAttackImpact() => soldierController?.OnAttackImpact();
     public void OnProjectileRelease() => soldierController?.OnProjectileRelease();
     public void OnAttackEnd() => soldierController?.OnAttackEnd();

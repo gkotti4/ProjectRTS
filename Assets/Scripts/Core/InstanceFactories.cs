@@ -84,6 +84,11 @@ public static class SquadFactory
             factionInstance,
             startingSoldierCountOverride);
 
+        if (!squad.IsInitialized || !squad.Roster.HasLivingSoldiers)
+        {
+            squad.DestroySquad();
+            return null;
+        }
         return squad;
     }
 }

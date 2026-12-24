@@ -11,7 +11,7 @@ using UnityEngine.Serialization;
 /// impact point and applies a pre-resolved ranged hit on arrival.
 ///
 /// Design role:
-/// Visual/damage carrier spawned from a ranged weapon animation event.
+/// Visual/damage carrier spawned when a committed ranged attack reaches impact.
 ///
 public class ProjectileController : MonoBehaviour
 {
@@ -103,15 +103,16 @@ public class ProjectileController : MonoBehaviour
         SoldierController targetSoldier,
         WeaponProfile weaponProfile)
     {
+        Initialize(source, targetSoldier, source != null && source.Stats != null
+            ? source.Stats.ranged
+            : weaponProfile != null ? weaponProfile.ranged : RangedCombatStats.Default);
+    }
+
+    public void Initialize(SoldierController source, SoldierController targetSoldier, RangedCombatStats committedStats)
+    {
         attacker = source;
         target = targetSoldier;
-
-        rangedStats = source != null && source.Stats != null
-            ? source.Stats.ranged
-            : weaponProfile != null
-                ? weaponProfile.ranged
-                : RangedCombatStats.Default;
-
+        rangedStats = committedStats;
         projectileSpeed = Mathf.Max(0.1f, rangedStats.projectileSpeed);
 
         InitializeFlight();
@@ -289,26 +290,7 @@ public class ProjectileController : MonoBehaviour
             return;
         }
 
-        int totalDamageForReaction = EstimateDamageAfterArmor(
-            target,
-            plannedDamageResult.normalDamage,
-            plannedDamageResult.armorPiercingDamage);
-
-        int appliedDamage = target.Health.TakeDamage(
-            plannedDamageResult.normalDamage,
-            plannedDamageResult.armorPiercingDamage);
-
-        if (appliedDamage > 0)
-            GameEvents.CombatDamageDealt(attacker, target, appliedDamage);
-
-        // if (target != null &&
-        //     target.IsAlive &&
-        //     target.Combat != null)
-        // {
-        //     target.Combat.ReceiveHitReaction( // DEPRECIATED with new base PrototypeMeleeCleanup pass
-        //         attacker,
-        //         totalDamageForReaction);
-        // }
+        CombatResolver.ApplyDamage(attacker, target, plannedDamageResult.normalDamage, plannedDamageResult.armorPiercingDamage);
 
         Destroy(gameObject);
     }
@@ -336,16 +318,5 @@ public class ProjectileController : MonoBehaviour
         return CombatDefenseStats.Default;
     }
 
-    int EstimateDamageAfterArmor(
-        SoldierController targetSoldier,
-        int damage,
-        int armorPiercing)
-    {
-        int armor = targetSoldier != null && targetSoldier.Health != null
-            ? targetSoldier.Health.Armor
-            : 0;
 
-        int reducedNormalDamage = Mathf.Max(0, damage - armor);
-        return Mathf.Max(1, reducedNormalDamage + armorPiercing);
-    }
 }

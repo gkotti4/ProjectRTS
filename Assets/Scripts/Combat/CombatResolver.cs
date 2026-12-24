@@ -72,6 +72,21 @@ public static class CombatResolver
             attacker.armorPiercingDamage);
     }
 
+    /// <summary>Shared health and damage telemetry pathway for every combat delivery.</summary>
+    public static int ApplyDamage(SoldierController source, SoldierController target,
+        int normalDamage, int armorPiercingDamage, bool hitReact = false)
+    {
+        if (target == null || !target.IsAlive || target.Health == null ||
+            (target.Squad != null && !target.Squad.IsInitialized)) return 0;
+        int applied = target.Health.TakeDamage(normalDamage, armorPiercingDamage);
+        if (applied > 0)
+        {
+            GameEvents.CombatDamageDealt(source, target, applied);
+            if (hitReact && target.IsAlive) target.TryBeginAction(SoldierActionState.HitReact);
+        }
+        return applied;
+    }
+
     static DamageResult BuildDamageResult(
         int damage,
         int armorPiercingDamage)

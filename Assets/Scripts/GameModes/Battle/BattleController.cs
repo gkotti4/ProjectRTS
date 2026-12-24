@@ -178,6 +178,7 @@ public class BattleGameModeController : MonoBehaviour
         if (useHotkeyToTriggerBattleVictory && Input.GetKeyDown(triggerBattleVictoryKey))
         {
             EndBattle(BattleGameState.Victory);
+            return;
         }
 
         battleElapsedTime += Time.deltaTime;
@@ -285,7 +286,7 @@ public class BattleGameModeController : MonoBehaviour
     public bool HasSurvivalArmy => HasLivingSquads(playerSquads);
 
     internal static bool IsSurvivor(SquadController squad) =>
-        squad != null && squad.Roster != null && squad.Roster.HasLivingSoldiers &&
+        squad != null && squad.IsInitialized && squad.Roster != null && squad.Roster.HasLivingSoldiers &&
         (squad.Morale == null || !squad.Morale.HasRoutedOffField);
 
     public void FinishSurvivalWave()
@@ -296,6 +297,7 @@ public class BattleGameModeController : MonoBehaviour
         ClearBattleParticipationTracking();
         DestroySquads(enemySquads);
         enemySquads.Clear();
+        ClearProjectiles();
     }
 
     public bool StartSurvivalWave(IReadOnlyList<BattleSquadEntry> enemies)
@@ -709,6 +711,7 @@ public class BattleGameModeController : MonoBehaviour
 
     void EndBattle(BattleGameState resultState)
     {
+        if (state != BattleGameState.Battle) return;
         LastBattleResult = BuildBattleResult(resultState);
 
         StopAllSurvivingSquads();
@@ -941,6 +944,7 @@ public class BattleGameModeController : MonoBehaviour
     void ClearPreviousArmies()
     {
         ClearBattleParticipationTracking();
+        ClearProjectiles();
 
         if (!destroyPreviousArmiesOnRestart)
         {
@@ -967,6 +971,16 @@ public class BattleGameModeController : MonoBehaviour
 
             if (squad != null)
                 squad.DestroySquad(); // Destroy(squad.gameObject) works fine as well
+        }
+    }
+
+    /// <summary>Projectiles are scoped to the current encounter during resets and wave cleanup.</summary>
+    public static void ClearProjectiles()
+    {
+        foreach (ProjectileController projectile in FindObjectsByType<ProjectileController>(FindObjectsSortMode.None))
+        {
+            projectile.gameObject.SetActive(false);
+            Destroy(projectile.gameObject);
         }
     }
 

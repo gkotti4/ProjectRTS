@@ -10,9 +10,8 @@ using UnityEngine.AI;
 /// current combat target, component references, and committed SoldierActionState.
 ///
 /// This class acts as the soldier-level coordinator and action gate. SoldierCombat
-/// requests actions, SoldierController decides whether the action can start,
-/// SoldierAnimator plays it, and animation events return here before notifying
-/// combat.
+/// requests actions, SoldierController checks priority, and SoldierCombat advances
+/// committed attacks using simulation time. SoldierAnimator displays the action.
 ///
 /// Design role:
 /// Soldier identity, action locking, death handling, selection redirection, and
@@ -70,47 +69,21 @@ public class SoldierController : MonoBehaviour
     public bool HasMeleeWeapon => MeleeWeaponProfile != null;
     public bool HasRangedWeapon => RangedWeaponProfile != null;
 
-    public int CurrentRangedAmmunition { get; private set; } = 0;
-    public int MaximumRangedAmmunition =>
-        Stats != null ? Stats.ranged.ammunition : 0;
-
-    public bool HasUnlimitedRangedAmmunition =>
-        MaximumRangedAmmunition < 0;
-
-    public bool HasRangedAmmunition =>
-        HasRangedWeapon &&
-        (HasUnlimitedRangedAmmunition || CurrentRangedAmmunition > 0);
-    
     // -----------------------------------------------------------------------------
     // Prefab / Socket References
     // -----------------------------------------------------------------------------
     [Header("Combat Sockets")]
     [SerializeField] private Transform attackOrigin;
 
-    // -----------------------------------------------------------------------------
-    // Runtime Action Debug Constants
-    // -----------------------------------------------------------------------------
-    // These are intentionally not serialized.
-    // They are watchdog values for catching missing animation events.
-    private const bool actionDebugWarningsEnabled = true;
-    private const float attackActionWarningSeconds = 3f;
-    private const float attackActionFailsafeSeconds = 4f;
-
-
-    // -----------------------------------------------------------------------------
-    // Runtime Action Debug State
-    // -----------------------------------------------------------------------------
-    private float currentActionStartedAt = 0f;
     private float hitReactLockTimer = 0f;
     private float impactMovementLockTimer = 0f;
-    private bool hasLoggedActionStuckWarning = false;
 
     public Transform AttackOrigin => attackOrigin != null ? attackOrigin : transform; // CHECK IF IMPLEMENTED
 
     public int SlotIndex { get; private set; } = -1;
     public Vector3 LastSlotPosition { get; private set; }
 
-    public bool IsAlive => Health != null && Health.IsAlive; // performance issues when used in tick calls
+    public bool IsAlive => Health != null && Health.IsAlive;
 
     public SoldierActionState ActionState { get; private set; } = SoldierActionState.None;
 
@@ -156,7 +129,7 @@ public class SoldierController : MonoBehaviour
             Debug.LogError($"{name}: SoldierController missing SoldierMotor.", this);
 
         if (SoldierAnimator == null)
-            Debug.LogWarning($"{name}: SoldierController has no SoldierAnimator in children. Animations/events will not fire.", this);
+            Debug.LogWarning($"{name}: SoldierController has no SoldierAnimator in children. Presentation unavailable; simulation remains active.", this);
 
         if (Combat == null)
             Debug.LogError($"{name}: SoldierController missing SoldierCombat.", this);
@@ -169,7 +142,8 @@ public class SoldierController : MonoBehaviour
     {
         TickHitReactLock();
         TickImpactMovementLock();
-        TickActionDebugWatchdog();
+        Combat?.Tick(Time.deltaTime);
+        Health?.TickRegeneration(Time.deltaTime);
     }
 
     void OnDestroy()
@@ -196,9 +170,7 @@ public class SoldierController : MonoBehaviour
         Roster = roster;
         Faction = faction;
 
-        RefreshRuntimeStats(
-            preserveHealthPercent: false,
-            preserveRangedAmmunition: false);
+        RefreshRuntimeStats(preserveHealthPercent: false);
 
         if (Stats != null)
         {
@@ -270,11 +242,8 @@ public class SoldierController : MonoBehaviour
 
 
     public void RefreshRuntimeStats(
-        bool preserveHealthPercent = true,
-        bool preserveRangedAmmunition = true)
+        bool preserveHealthPercent = true)
     {
-        int previousMaximumRangedAmmunition = MaximumRangedAmmunition;
-        int previousCurrentRangedAmmunition = CurrentRangedAmmunition;
 
         bool previouslyRanged = IsUsingRangedWeapon;
         WeaponProfile previousActiveWeapon = ActiveWeaponProfile;
@@ -296,10 +265,6 @@ public class SoldierController : MonoBehaviour
 
         Motor?.ApplyStats(Stats.movement, Stats.body);
 
-        RefreshRangedAmmunition(
-            previousMaximumRangedAmmunition,
-            previousCurrentRangedAmmunition,
-            preserveRangedAmmunition);
 
         WeaponProfile nextWeapon = previousActiveWeapon == null
             ? ResolveDefaultWeapon()
@@ -308,55 +273,6 @@ public class SoldierController : MonoBehaviour
             CancelCurrentAction();
         ActiveWeaponProfile = nextWeapon;
         ApplyActiveWeaponPresentation();
-    }
-
-
-    void RefreshRangedAmmunition(
-        int previousMaximumAmmunition,
-        int previousCurrentAmmunition,
-        bool preserveRangedAmmunition)
-    {
-        int resolvedMaximumAmmunition = MaximumRangedAmmunition;
-
-        if (!HasRangedWeapon)
-        {
-            CurrentRangedAmmunition = 0;
-            return;
-        }
-
-        if (resolvedMaximumAmmunition < 0)
-        {
-            CurrentRangedAmmunition = -1;
-            return;
-        }
-
-        if (!preserveRangedAmmunition || previousMaximumAmmunition < 0)
-        {
-            CurrentRangedAmmunition = Mathf.Max(0, resolvedMaximumAmmunition);
-            return;
-        }
-
-        CurrentRangedAmmunition = Mathf.Clamp(
-            previousCurrentAmmunition,
-            0,
-            Mathf.Max(0, resolvedMaximumAmmunition));
-    }
-
-    public bool TryConsumeRangedAmmunition(int amount = 1)
-    {
-        amount = Mathf.Max(0, amount);
-
-        if (!HasRangedAmmunition)
-            return false;
-
-        if (HasUnlimitedRangedAmmunition || amount == 0)
-            return true;
-
-        if (CurrentRangedAmmunition < amount)
-            return false;
-
-        CurrentRangedAmmunition -= amount;
-        return true;
     }
 
     public bool SetActiveWeaponProfile(WeaponProfile weaponProfile)
@@ -628,8 +544,6 @@ public class SoldierController : MonoBehaviour
         }
 
         ActionState = newAction;
-        currentActionStartedAt = Time.time;
-        hasLoggedActionStuckWarning = false;
 
         if (newAction == SoldierActionState.HitReact)
         {
@@ -654,20 +568,18 @@ public class SoldierController : MonoBehaviour
 
     public void CompleteAction(SoldierActionState completedAction)
     {
-        if (ActionState != completedAction)
+        if (ActionState != completedAction || completedAction == SoldierActionState.Death)
             return;
 
         ActionState = SoldierActionState.None;
-        currentActionStartedAt = 0f;
         hitReactLockTimer = 0f;
         currentAttackAllowsMovement = false;
-        hasLoggedActionStuckWarning = false;
 
         SoldierAnimator?.HandleActionCompleted(completedAction);
         Combat?.HandleActionCompleted(completedAction);
     }
 
-    public void CancelCurrentAction(bool notifyCombat = true)
+    public void CancelCurrentAction()
     {
         if (ActionState == SoldierActionState.None)
             return;
@@ -678,15 +590,12 @@ public class SoldierController : MonoBehaviour
         SoldierActionState cancelledAction = ActionState;
 
         ActionState = SoldierActionState.None;
-        currentActionStartedAt = 0f;
         hitReactLockTimer = 0f;
         currentAttackAllowsMovement = false;
-        hasLoggedActionStuckWarning = false;
 
         SoldierAnimator?.HandleActionCancelled(cancelledAction);
 
-        if (notifyCombat)
-            Combat?.HandleActionInterrupted(cancelledAction, SoldierActionState.None);
+        Combat?.HandleActionInterrupted(cancelledAction, SoldierActionState.None);
     }
 
     bool CanBeginAction(SoldierActionState newAction)
@@ -700,7 +609,7 @@ public class SoldierController : MonoBehaviour
         if (newAction != SoldierActionState.Death && !IsAlive)
             return false;
 
-        if (newAction == SoldierActionState.Attack && SoldierAnimator != null && !SoldierAnimator.CanStartAttack())
+        if (newAction == SoldierActionState.Attack && impactMovementLockTimer > 0f)
             return false;
 
         if (ActionState == SoldierActionState.None)
@@ -780,65 +689,17 @@ public class SoldierController : MonoBehaviour
             impactMovementLockTimer - Time.deltaTime);
     }
 
-    void TickActionDebugWatchdog()
-    {
-        if (ActionState != SoldierActionState.Attack)
-            return;
-
-        float elapsed = Time.time - currentActionStartedAt;
-        float failsafeSeconds = attackActionFailsafeSeconds;
-
-        if (actionDebugWarningsEnabled &&
-            !hasLoggedActionStuckWarning &&
-            elapsed >= Mathf.Min(attackActionWarningSeconds, failsafeSeconds))
-        {
-            hasLoggedActionStuckWarning = true;
-
-            Debug.LogWarning(
-                $"{name}: Attack action has remained locked for {elapsed:0.00}s. " +
-                $"It will be force-cancelled at {failsafeSeconds:0.00}s if the animation never completes.",
-                this);
-        }
-
-        if (elapsed < failsafeSeconds)
-            return;
-
-        Debug.LogWarning(
-            $"{name}: Recovering stuck Attack action after {elapsed:0.00}s. " +
-            "The expected animation completion event was not received.",
-            this);
-
-        // Use the normal interruption path so SquadCombat clears any committed
-        // melee target, projectile target/weapon, and other
-        // action-owned runtime state. Presentation receives CancelAttack too.
-        CancelCurrentAction();
-    }
-
     #endregion
 
-    #region Combat Visuals / Animation Hooks
+    #region Legacy Animation Events (presentation only)
 
-    public void OnAttackImpact()
-    {
-        if (ActionState == SoldierActionState.Attack && IsAlive && IsUsingMeleeWeapon)
-            Combat?.ResolveAttackImpact();
-    }
+    public void OnAttackImpact() { }
 
-    public void OnProjectileRelease()
-    {
-        if (ActionState == SoldierActionState.Attack && IsAlive && IsUsingRangedWeapon)
-            Combat?.ResolveProjectileRelease();
-    }
+    public void OnProjectileRelease() { }
 
-    public void OnAttackEnd()
-    {
-        CompleteAction(SoldierActionState.Attack);
-    }
+    public void OnAttackEnd() { }
 
-    public void OnHitEnd()
-    {
-        CompleteAction(SoldierActionState.HitReact);
-    }
+    public void OnHitEnd() { }
 
     #endregion
 

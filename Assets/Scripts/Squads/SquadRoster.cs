@@ -24,6 +24,25 @@ public class SquadRoster : MonoBehaviour
     private Transform soldierParent; // WAS serialized
 
     private readonly List<SoldierController> soldiers = new List<SoldierController>();
+    private readonly List<SoldierController> corpses = new List<SoldierController>();
+
+    void LateUpdate() => PruneDeadMembers();
+
+    /// <summary>Detach dead members from tactical iteration while retaining cleanup ownership.</summary>
+    void PruneDeadMembers()
+    {
+        corpses.RemoveAll(soldier => soldier == null);
+        bool changed = false;
+        for (int i = soldiers.Count - 1; i >= 0; i--)
+        {
+            SoldierController soldier = soldiers[i];
+            if (soldier != null && soldier.IsAlive) continue;
+            if (soldier != null) corpses.Add(soldier);
+            soldiers.RemoveAt(i);
+            changed = true;
+        }
+        if (changed) OnRosterChanged?.Invoke(this);
+    }
 
     private SquadController squad;
     private SquadData squadData;
@@ -96,23 +115,7 @@ public class SquadRoster : MonoBehaviour
 
         OnRosterChanged?.Invoke(this);
 
-        // Do not compact slots during active melee.
-        // Mid-combat compaction is what causes flipping/crossing.
-        // TODO: CHECK IF WORKS - We want units to look more natural and not immediately reassign slots
-        // if (squad != null &&
-        //     squad.State != SquadState.InCombat &&
-        //     squad.State != SquadState.ApproachingCombat &&
-        //     squad.State != SquadState.Charging)
-        // {
-        //     ReassignLivingSlotIndices();
-        //
-        //     if (squad.Formation != null)
-        //         squad.Formation.Rebuild();
-        //
-        //     if (squad.Movement != null)
-        //         squad.Movement.BeginReform(false);
-        // }
-
+        // Keep surviving slot indices until the next deliberate reform.
         if (!HasLivingSoldiers)
             HandleEmptySquad();
     }
@@ -197,7 +200,7 @@ public class SquadRoster : MonoBehaviour
 
         // Dead bodies already own their delayed destruction. Drop their roster entries
         // so a subsequent stat refresh cannot count them alongside replacements.
-        soldiers.RemoveAll(soldier => soldier == null || !soldier.IsAlive);
+        PruneDeadMembers();
         squad.Movement.SyncRootToLivingSoldierCenter();
         int targetCount = soldiers.Count + amount;
         TeamVisualSettings visuals = _faction.Visuals;
@@ -208,16 +211,10 @@ public class SquadRoster : MonoBehaviour
             soldier.SetSelectionVisual(squad.IsSelected);
         }
 
-        // An earlier upgrade may have recalculated max HP from a smaller roster.
-        // Preserve the starting denominator unless the live roster outgrows it.
-        int liveMaximum = 0;
-        foreach (SoldierController soldier in soldiers)
-            liveMaximum += soldier.Health.MaxHealth;
-        if (liveMaximum > squad.Health.MaxHealth)
-            squad.Health.RefreshMaximumHealthFromRoster();
+        squad.Health.RefreshMaximumHealthFromRoster();
 
         squad.Formation.Rebuild();
-        if (squad.State != SquadState.Routing)
+        if (squad.State == SquadState.Idle || squad.State == SquadState.Reforming)
         {
             squad.Movement.BeginReform();
             squad.SetState(SquadState.Reforming);
@@ -292,12 +289,14 @@ public class SquadRoster : MonoBehaviour
         }
 
         soldiers.Clear();
+        foreach (SoldierController corpse in corpses)
+            if (corpse != null) Destroy(corpse.gameObject);
+        corpses.Clear();
     }
 
-    void HandleEmptySquad() // check?
+    void HandleEmptySquad()
     {
-        // Final behavior can move to SquadController later.
-        Destroy(gameObject); 
+        squad?.DestroySquad();
     }
     
     /// Runtime soldiers must not be parented under the squad root.
@@ -326,5 +325,3 @@ public class SquadRoster : MonoBehaviour
         return count;
     }
 }
-
-
