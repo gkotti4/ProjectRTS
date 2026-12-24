@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.EventSystems;
 
 public class CameraController : MonoBehaviour
 {
@@ -74,10 +75,14 @@ public class CameraController : MonoBehaviour
         if (battleController == null)
             battleController = BattleGameModeController.Instance;
         
-        startPosition = battleController.PlayerStartPosition + new Vector3(0f, 45f); // NEW - defeats purpose of start pos atm
-        
         if (battleMap == null)
             battleMap = BattleMap.Instance;
+
+        // Standalone sandbox scenes do not require a BattleGameModeController.
+        if (battleController != null && battleController.isActiveAndEnabled)
+            startPosition = battleController.PlayerStartPosition + Vector3.up * 45f;
+        else if (battleMap != null)
+            startPosition = battleMap.GetDeploymentCenter(true) + Vector3.up * 45f;
 
         
         
@@ -154,7 +159,7 @@ public class CameraController : MonoBehaviour
 
         Vector3 move =
             (forward * forwardInput + right * horizontalInput) *
-            (panSpeed * Time.deltaTime);
+            (panSpeed * Time.unscaledDeltaTime);
 
         transform.position += move;
     }
@@ -193,7 +198,7 @@ public class CameraController : MonoBehaviour
 
         Vector3 move =
             (-right * mouseDelta.x + -forward * mouseDelta.y) *
-            (dragSpeed * Time.deltaTime);
+            (dragSpeed * Time.unscaledDeltaTime);
 
         transform.position += move;
     }
@@ -261,6 +266,9 @@ public class CameraController : MonoBehaviour
     void HandleZoom()
     {
         if (cam == null)
+            return;
+
+        if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject())
             return;
 
         float scroll = Input.GetAxis("Mouse ScrollWheel");
