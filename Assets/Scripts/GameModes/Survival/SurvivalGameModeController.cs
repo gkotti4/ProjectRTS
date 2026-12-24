@@ -46,7 +46,7 @@ public sealed class SurvivalGameModeController : MonoBehaviour
     private int activeReward;
 
 #if UNITY_EDITOR
-    [UnityEditor.MenuItem("Tools/Project RTS/Start Survival (Play Mode)")]
+    [UnityEditor.MenuItem("Tools/Project RTS/Legacy/Start Survival (Play Mode)")]
     static void LaunchFromHub()
     {
         if (!Application.isPlaying || BattleGameModeController.Instance == null ||

@@ -14,9 +14,10 @@ public class GridSnapTool : EditorWindow
             Vector3 pos = obj.transform.position;
             pos.x = Mathf.Round(pos.x / cellSize) * cellSize;
             pos.z = Mathf.Round(pos.z / cellSize) * cellSize;
-            obj.transform.position = pos;
-            
+            if (obj.transform.position == pos) continue;
             Undo.RecordObject(obj.transform, "Snap To Grid");
+            obj.transform.position = pos;
+            PrefabUtility.RecordPrefabInstancePropertyModifications(obj.transform);
         }
     }
 }

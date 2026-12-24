@@ -17,7 +17,7 @@ public static class SurvivalPrototypeSetupTool
     public const string WaveAssetFolder =
         "Assets/ScriptableObjects/GameModes/Survival";
 
-    [MenuItem("Tools/Project RTS/Setup Survival Prototype Waves")]
+    [MenuItem("Tools/Project RTS/Legacy/Setup Survival Prototype Waves")]
     static void SetupPrototypeWaves()
     {
         SquadData infantry = FindSquad(SquadCategory.Infantry);
@@ -83,7 +83,7 @@ public static class SurvivalPrototypeSetupTool
 
         Debug.Log(
             "Survival prototype waves ready: 5 authored waves created/refreshed. " +
-            "Enter Play Mode at the company hub, then use Tools/Project RTS/Start Survival (Play Mode).");
+            "Enter Play Mode at the company hub, then use Tools/Project RTS/Legacy/Start Survival (Play Mode).");
     }
 
     static SquadData FindSquad(SquadCategory category)
