@@ -288,6 +288,8 @@ public partial class SquadCombat : MonoBehaviour
     /// Clears squad-level and soldier-level combat state.
     public void ClearTargets()
     {
+        autoEngagementHasGuardPosition = false; // bug fix for: units remembering there position when spotting units.
+        
         targetSquad = null;
         ResetActiveCombatModeToAuthoredDefaults();
         currentEngagementType = SquadEngagementReason.None;

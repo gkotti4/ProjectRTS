@@ -487,6 +487,8 @@ public partial class SquadCombat
     }
     public void BeginCombatLockedMoveOrder()
     {
+        autoEngagementHasGuardPosition = false; // bug fix for: units remembering there position when spotting units.
+
         if (!squadCombatProfile.attackerCombatLockEnabled)
         {
             ClearTargets();
