@@ -19,17 +19,18 @@ public sealed class DevBattleController : MonoBehaviour
     [Header("UI")]
     [SerializeField] private bool createRuntimePanel = true;
 
-    private struct Deployment
+    private sealed class Deployment
     {
         public SquadData data;
         public bool playerSide;
         public Vector3 position;
         public Quaternion rotation;
+        public SquadController squad;
+        public readonly HashSet<SoldierController> soldiers = new HashSet<SoldierController>();
     }
 
     private readonly List<Deployment> deployment = new List<Deployment>();
     private readonly List<SquadController> spawnedSquads = new List<SquadController>();
-    private readonly HashSet<SoldierController> spawnedSoldiers = new HashSet<SoldierController>();
     private readonly Dictionary<SquadController, int> aiTargetCounts = new Dictionary<SquadController, int>();
     private SquadData placementData;
     private bool placementPlayerSide;
@@ -48,6 +49,25 @@ public sealed class DevBattleController : MonoBehaviour
     public bool IsBusy => rebuilding;
     public string Status { get; private set; } = "Choose a squad to place.";
     public int DeploymentCount => deployment.Count;
+    public int DeploymentRevision { get; private set; }
+    public const int PresetSlotCount = 3;
+
+    [System.Serializable]
+    private sealed class Preset
+    {
+        public int version = 1;
+        public List<PresetEntry> entries = new List<PresetEntry>();
+    }
+
+    [System.Serializable]
+    private sealed class PresetEntry
+    {
+        public string squadId;
+        public string assetName;
+        public bool playerSide;
+        public Vector3 position;
+        public Quaternion rotation;
+    }
 
     void Start()
     {
@@ -131,6 +151,7 @@ public sealed class DevBattleController : MonoBehaviour
         if (Spawn(entry))
         {
             deployment.Add(entry);
+            DeploymentRevision++;
             Status = $"Placed {entry.data.squadName}. Click again to place more; Esc cancels.";
         }
     }
@@ -151,14 +172,152 @@ public sealed class DevBattleController : MonoBehaviour
         SquadController squad = SquadFactory.SpawnSquad(entry.data, entry.position, entry.rotation, faction);
         if (squad == null) { Status = "Spawn failed; check squad prefab and data."; return false; }
         spawnedSquads.Add(squad);
-        TrackSoldiers(squad);
+        entry.squad = squad;
+        TrackSoldiers(entry);
         return true;
     }
 
-    void TrackSoldiers(SquadController squad)
+    void TrackSoldiers(Deployment entry)
     {
-        foreach (SoldierController soldier in squad.Roster.Soldiers)
-            if (soldier != null) spawnedSoldiers.Add(soldier);
+        if (entry.squad == null) return;
+        foreach (SoldierController soldier in entry.squad.Roster.Soldiers)
+            if (soldier != null) entry.soldiers.Add(soldier);
+    }
+
+    // Include detached corpses even if the squad itself has already been eliminated.
+    void Despawn(Deployment entry)
+    {
+        if (!ReferenceEquals(entry.squad, null))
+            spawnedSquads.Remove(entry.squad);
+        if (entry.squad != null)
+        {
+            TrackSoldiers(entry);
+            entry.squad.DestroySquad();
+        }
+        entry.squad = null;
+        foreach (SoldierController soldier in entry.soldiers)
+            if (soldier != null) Destroy(soldier.gameObject);
+        entry.soldiers.Clear();
+    }
+
+    public string GetDeploymentLabel(int index)
+    {
+        if (index < 0 || index >= deployment.Count) return string.Empty;
+        Deployment entry = deployment[index];
+        return $"#{index + 1} {(entry.playerSide ? "Player" : "Enemy")} - {entry.data.squadName}";
+    }
+
+    public void RemoveDeployment(int index, int expectedRevision)
+    {
+        if (rebuilding || expectedRevision != DeploymentRevision ||
+            index < 0 || index >= deployment.Count) return;
+        CancelPlacement();
+        SelectionManager.Instance.DeselectAll();
+        Deployment entry = deployment[index];
+        Despawn(entry);
+        deployment.RemoveAt(index);
+        DeploymentRevision++;
+        Status = $"Removed {entry.data.squadName} from the deployment.";
+    }
+
+    string PresetKey(int slot) =>
+        "ProjectRTS.DevBattle.Preset.v1." + (string.IsNullOrEmpty(gameObject.scene.path) ? gameObject.scene.name : gameObject.scene.path) + "." + slot;
+
+    bool ValidSlot(int slot) => slot >= 0 && slot < PresetSlotCount;
+
+    public bool HasPreset(int slot) =>
+        ValidSlot(slot) && PlayerPrefs.HasKey(PresetKey(slot));
+
+    // Stable ID first. Older assets without an ID may use a unique asset name.
+    SquadData ResolvePresetSquad(PresetEntry entry)
+    {
+        SquadData found = null;
+        foreach (SquadData data in squadCatalog)
+        {
+            if (data == null) continue;
+            bool matches = !string.IsNullOrWhiteSpace(entry.squadId)
+                ? data.squadId == entry.squadId
+                : data.name == entry.assetName;
+            if (!matches) continue;
+            if (found != null && found != data) return null;
+            found = data;
+        }
+        return found;
+    }
+
+    public void SavePreset(int slot)
+    {
+        if (rebuilding || !ValidSlot(slot)) return;
+        CancelPlacement();
+        if (deployment.Count == 0) { Status = "Place squads before saving a preset."; return; }
+        var preset = new Preset();
+        foreach (Deployment entry in deployment)
+        {
+            var saved = new PresetEntry
+            {
+                squadId = entry.data.squadId,
+                assetName = entry.data.name,
+                playerSide = entry.playerSide,
+                position = entry.position,
+                rotation = entry.rotation
+            };
+            if (ResolvePresetSquad(saved) != entry.data)
+            {
+                Status = $"Cannot save: {entry.data.name} needs a unique squad ID or asset name.";
+                return;
+            }
+            preset.entries.Add(saved);
+        }
+        try
+        {
+            PlayerPrefs.SetString(PresetKey(slot), JsonUtility.ToJson(preset));
+            PlayerPrefs.Save();
+            Status = $"Saved {deployment.Count} squads to preset {slot + 1}.";
+        }
+        catch (System.Exception ex)
+        {
+            Debug.LogWarning("Dev Battle preset save failed: " + ex.Message, this);
+            Status = "Preset save failed. See Console.";
+        }
+    }
+
+    public void LoadPreset(int slot)
+    {
+        if (rebuilding || !ValidSlot(slot)) return;
+        if (!HasPreset(slot)) { Status = $"Preset {slot + 1} is empty."; return; }
+
+        // Resolve everything before removing the current armies.
+        var resolved = new List<Deployment>();
+        try
+        {
+            Preset preset = JsonUtility.FromJson<Preset>(PlayerPrefs.GetString(PresetKey(slot)));
+            if (preset == null || preset.version != 1 || preset.entries == null || preset.entries.Count == 0)
+            { Status = "Preset is invalid or unsupported."; return; }
+            foreach (PresetEntry saved in preset.entries)
+            {
+                SquadData data = saved == null ? null : ResolvePresetSquad(saved);
+                if (data == null || data.squadPrefab == null || data.soldierData == null || data.soldierData.prefab == null)
+                { Status = "Preset has missing or ambiguous squad data. Current armies kept."; return; }
+                if (!NavMesh.SamplePosition(saved.position, out NavMeshHit hit,
+                    placementNavMeshSnapDistance, NavMesh.AllAreas))
+                { Status = "Preset placement has no nearby NavMesh. Current armies kept."; return; }
+                float rotationLength = Quaternion.Dot(saved.rotation, saved.rotation);
+                if (float.IsNaN(rotationLength) || float.IsInfinity(rotationLength) || rotationLength < 0.001f)
+                { Status = "Preset has an invalid rotation. Current armies kept."; return; }
+                resolved.Add(new Deployment
+                {
+                    data = data, playerSide = saved.playerSide,
+                    position = hit.position, rotation = saved.rotation.normalized
+                });
+            }
+        }
+        catch (System.Exception ex)
+        {
+            Debug.LogWarning("Dev Battle preset load failed: " + ex.Message, this);
+            Status = "Preset load failed. Current armies kept.";
+            return;
+        }
+        StartCoroutine(RebuildArmies(false, resolved, slot));
     }
 
     public void SetEnemyAI(bool enabled)
@@ -234,19 +393,14 @@ public sealed class DevBattleController : MonoBehaviour
         if (!rebuilding) StartCoroutine(RebuildArmies(true));
     }
 
-    IEnumerator RebuildArmies(bool clearDeployment)
+    IEnumerator RebuildArmies(bool clearDeployment, List<Deployment> replacement = null, int presetSlot = -1)
     {
         rebuilding = true;
         CancelPlacement();
         EnemyAIEnabled = false;
         SelectionManager.Instance.DeselectAll();
-        foreach (SquadController squad in spawnedSquads)
-            if (squad != null) squad.DestroySquad();
+        foreach (Deployment entry in deployment) Despawn(entry);
         spawnedSquads.Clear();
-        // Also remove detached corpses from earlier replenishments.
-        foreach (SoldierController soldier in spawnedSoldiers)
-            if (soldier != null) Destroy(soldier.gameObject);
-        spawnedSoldiers.Clear();
         // This is a dedicated sandbox: discard in-flight projectiles before the replay.
         foreach (ProjectileController projectile in FindObjectsByType<ProjectileController>(FindObjectsSortMode.None))
             Destroy(projectile.gameObject);
@@ -255,12 +409,23 @@ public sealed class DevBattleController : MonoBehaviour
         yield return null;
         int failed = 0;
         if (clearDeployment) deployment.Clear();
-        else foreach (Deployment entry in deployment)
-            if (!Spawn(entry)) failed++;
+        else
+        {
+            if (replacement != null)
+            {
+                deployment.Clear();
+                deployment.AddRange(replacement);
+            }
+            foreach (Deployment entry in deployment)
+                if (!Spawn(entry)) failed++;
+        }
+        DeploymentRevision++;
         rebuilding = false;
         Status = clearDeployment ? "Armies cleared." : failed > 0
             ? $"Restore incomplete: {failed} spawn(s) failed."
-            : "Original deployment restored; faction upgrades retained.";
+            : presetSlot >= 0
+                ? $"Loaded preset {presetSlot + 1}; faction upgrades retained."
+                : "Original deployment restored; faction upgrades retained.";
     }
 
     public void HealAndReplenish(bool playerSide)
@@ -271,7 +436,8 @@ public sealed class DevBattleController : MonoBehaviour
         {
             if (!IsLiving(squad) || squad.Faction != faction) continue;
             squad.Roster.Replenish(squad.Roster.MissingSoldierCount);
-            TrackSoldiers(squad);
+            Deployment entry = deployment.Find(item => item.squad == squad);
+            if (entry != null) TrackSoldiers(entry);
             foreach (SoldierController soldier in squad.Roster.Soldiers)
                 if (soldier != null && soldier.IsAlive) soldier.Health.Heal(soldier.Health.MaxHealth);
         }

@@ -11,6 +11,10 @@ public sealed class DevBattlePanel : MonoBehaviour
     private Font font;
     private bool playerSide = true;
     private RectTransform catalogContent;
+    private Text presetText;
+    private int presetSlot;
+    private int catalogTab;
+    private int shownDeploymentRevision = -1;
     private readonly Color panelColor = new Color(0.09f, 0.12f, 0.16f, 0.96f);
     private readonly Color buttonColor = new Color(0.19f, 0.24f, 0.30f, 1f);
 
@@ -55,6 +59,15 @@ public sealed class DevBattlePanel : MonoBehaviour
         RectTransform reset = Horizontal(panel, 34);
         ButtonRow(reset, "Restore armies", controller.RestoreArmies);
         ButtonRow(reset, "Clear armies", controller.ClearArmies);
+        RectTransform presets = Horizontal(panel, 34);
+        presetText = ButtonRow(presets, "Preset 1", () =>
+        {
+            presetSlot = (presetSlot + 1) % DevBattleController.PresetSlotCount;
+            RefreshPresetLabel();
+        }).GetComponentInChildren<Text>();
+        ButtonRow(presets, "Save", () => controller.SavePreset(presetSlot));
+        ButtonRow(presets, "Load", () => controller.LoadPreset(presetSlot));
+        RefreshPresetLabel();
         RectTransform team = Horizontal(panel, 34);
         sideText = ButtonRow(team, "Side: Player", () =>
         {
@@ -63,25 +76,29 @@ public sealed class DevBattlePanel : MonoBehaviour
         }).GetComponentInChildren<Text>();
         ButtonRow(team, "Heal / replenish", () => controller.HealAndReplenish(playerSide));
         RectTransform tabs = Horizontal(panel, 34);
-        ButtonRow(tabs, "Squads", () => SetCatalog(false));
-        ButtonRow(tabs, "Upgrades", () => SetCatalog(true));
+        ButtonRow(tabs, "Squads", () => SetCatalog(0));
+        ButtonRow(tabs, "Upgrades", () => SetCatalog(1));
+        ButtonRow(tabs, "Deployment", () => SetCatalog(2));
         BuildScroll(panel);
         ButtonRow(panel, "Finish placement / Esc", controller.CancelPlacement, 30);
         statusText = Label(panel, "", 14, 62);
         statusText.alignment = TextAnchor.UpperLeft;
         statusText.horizontalOverflow = HorizontalWrapMode.Wrap;
         statusText.verticalOverflow = VerticalWrapMode.Truncate;
-        SetCatalog(false);
+        SetCatalog(0);
     }
 
     void Update()
     {
         if (controller == null || countText == null) return;
-        countText.text = $"Player {controller.CountLiving(true)}   |   Enemy {controller.CountLiving(false)}   |   Saved {controller.DeploymentCount}";
+        countText.text = $"Player {controller.CountLiving(true)}   |   Enemy {controller.CountLiving(false)}   |   Placed {controller.DeploymentCount}";
         sideText.text = playerSide ? "Side: Player" : "Side: Enemy";
         aiText.text = controller.EnemyAIEnabled ? "Enemy AI: ON" : "Enemy AI: OFF";
         pauseText.text = Time.timeScale <= 0f ? "Resume" : "Pause";
         statusText.text = controller.IsBusy ? "Restoring / clearing armies..." : controller.Status;
+        if (catalogTab == 2 && shownDeploymentRevision != controller.DeploymentRevision)
+            SetCatalog(2);
+        RefreshPresetLabel();
     }
 
     void TogglePause()
@@ -90,15 +107,38 @@ public sealed class DevBattlePanel : MonoBehaviour
         else Time.timeScale = Time.timeScale <= 0f ? 1f : 0f;
     }
 
-    void SetCatalog(bool upgrades)
+    void RefreshPresetLabel()
     {
+        if (presetText != null)
+            presetText.text = $"Preset {presetSlot + 1} ({(controller.HasPreset(presetSlot) ? "saved" : "empty")})";
+    }
+
+    void SetCatalog(int tab)
+    {
+        catalogTab = tab;
         controller.CancelPlacement();
         foreach (Transform child in catalogContent)
         {
             child.gameObject.SetActive(false);
             Destroy(child.gameObject);
         }
-        if (upgrades)
+        if (tab == 2)
+        {
+            shownDeploymentRevision = controller.DeploymentRevision;
+            for (int i = 0; i < controller.DeploymentCount; i++)
+            {
+                int index = i;
+                int revision = shownDeploymentRevision;
+                RectTransform row = Horizontal(catalogContent, 35);
+                Text name = Label(row, controller.GetDeploymentLabel(index), 14, 35);
+                name.GetComponent<LayoutElement>().flexibleWidth = 3;
+                ButtonRow(row, "Remove", () => controller.RemoveDeployment(index, revision), 35);
+            }
+            if (controller.DeploymentCount == 0)
+                Label(catalogContent, "No squads placed yet.", 14, 45);
+            return;
+        }
+        if (tab == 1)
         {
             foreach (UpgradeData upgrade in controller.UpgradeCatalog)
             {
