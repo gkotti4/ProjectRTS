@@ -148,7 +148,6 @@ public partial class SquadCombat : MonoBehaviour
         movement = squadMovement;
         data = squadData;
         squadCombatProfile = data != null ? data.squadCombatProfile : null;
-        ResetActiveCombatModeToAuthoredDefaults();
         currentEngagementType = SquadEngagementReason.None;
         rangedVolleyEnabled =
             squadCombatProfile != null &&
@@ -164,6 +163,7 @@ public partial class SquadCombat : MonoBehaviour
 
         rangedAmmunitionStartingSoldierCount = CountLivingRangedSoldiers();
         InitializeRangedAmmunition();
+        ResetActiveCombatModeToAuthoredDefaults();
 
 
         if (!HasCombatProfile())
@@ -1946,6 +1946,12 @@ public partial class SquadCombat : MonoBehaviour
     void ResetActiveCombatModeToAuthoredDefaults()
     {
         currentCombatStyle = ResolveCombatStyle();
+
+        if (currentCombatStyle == SquadCombatStyle.Ranged &&
+            !HasRangedAmmunition)
+        {
+            currentCombatStyle = SquadCombatStyle.Melee;
+        }
     }
 
     SquadCombatStyle ResolveCombatStyle()
