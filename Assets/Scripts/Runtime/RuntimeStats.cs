@@ -205,6 +205,11 @@ public static class RuntimeStatResolver
                 ? result.rangedWeaponProfile
                 : result.meleeWeaponProfile;
 
+            // A prefab defines its supported weapon modes. Upgrades cannot add a new mode.
+            // Replacement profiles must be animation-compatible with that prefab.
+            if (currentWeapon == null || effect.replacementWeapon.weaponKind != currentWeapon.weaponKind)
+                continue;
+
             if (effect.requiredWeapon != null && currentWeapon != effect.requiredWeapon)
                 continue;
 

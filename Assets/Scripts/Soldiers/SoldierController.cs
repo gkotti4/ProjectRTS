@@ -95,7 +95,7 @@ public class SoldierController : MonoBehaviour
     private const bool actionDebugWarningsEnabled = true;
     private const float attackActionWarningSeconds = 3f;
     private const float attackActionFailsafeSeconds = 4f;
-    private const float rangedAttackFailsafeGraceSeconds = 2f;
+
 
     // -----------------------------------------------------------------------------
     // Runtime Action Debug State
@@ -276,6 +276,9 @@ public class SoldierController : MonoBehaviour
         int previousMaximumRangedAmmunition = MaximumRangedAmmunition;
         int previousCurrentRangedAmmunition = CurrentRangedAmmunition;
 
+        bool previouslyRanged = IsUsingRangedWeapon;
+        WeaponProfile previousActiveWeapon = ActiveWeaponProfile;
+
         Stats = RuntimeStatResolver.ResolveSoldier(
             Data,
             Squad != null ? Squad.Data : null,
@@ -298,8 +301,12 @@ public class SoldierController : MonoBehaviour
             previousCurrentRangedAmmunition,
             preserveRangedAmmunition);
 
-        WeaponProfile previousActiveWeapon = ActiveWeaponProfile;
-        ActiveWeaponProfile = ResolveRefreshedActiveWeapon(previousActiveWeapon);
+        WeaponProfile nextWeapon = previousActiveWeapon == null
+            ? ResolveDefaultWeapon()
+            : previouslyRanged ? RangedWeaponProfile ?? MeleeWeaponProfile : MeleeWeaponProfile ?? RangedWeaponProfile;
+        if (previousActiveWeapon != nextWeapon && ActionState == SoldierActionState.Attack)
+            CancelCurrentAction();
+        ActiveWeaponProfile = nextWeapon;
         ApplyActiveWeaponPresentation();
     }
 
@@ -376,8 +383,7 @@ public class SoldierController : MonoBehaviour
             CancelCurrentAction();
 
         ActiveWeaponProfile = weaponProfile;
-        ApplyActiveWeaponPresentation(
-            reassertAttackCancellation: interruptedAttackForWeaponSwitch);
+        ApplyActiveWeaponPresentation();
 
         return true;
     }
@@ -403,20 +409,6 @@ public class SoldierController : MonoBehaviour
         return SetActiveWeaponProfile(ResolveDefaultWeapon());
     }
 
-    WeaponProfile ResolveRefreshedActiveWeapon(WeaponProfile previousActiveWeapon)
-    {
-        if (previousActiveWeapon != null)
-        {
-            if (previousActiveWeapon == MeleeWeaponProfile)
-                return MeleeWeaponProfile;
-
-            if (previousActiveWeapon == RangedWeaponProfile)
-                return RangedWeaponProfile;
-        }
-
-        return ResolveDefaultWeapon();
-    }
-
     WeaponProfile ResolveDefaultWeapon()
     {
         return RangedWeaponProfile != null
@@ -424,26 +416,13 @@ public class SoldierController : MonoBehaviour
             : MeleeWeaponProfile;
     }
 
-    void ApplyActiveWeaponPresentation(
-        bool reassertAttackCancellation = false)
+    void ApplyActiveWeaponPresentation()
     {
         WeaponProfile activeWeapon = ActiveWeaponProfile != null
             ? ActiveWeaponProfile
             : ResolveDefaultWeapon();
 
-        if (SoldierAnimator != null)
-        {
-            SoldierAnimator.ApplyWeaponAnimationSettings(activeWeapon);
-            SoldierAnimator.SwitchAnimatorController(
-                activeWeapon != null
-                    ? activeWeapon.animatorOverrideController
-                    : null);
-
-            SoldierAnimator.RefreshActiveWeaponParameter();
-
-            if (reassertAttackCancellation)
-                SoldierAnimator.ReassertAttackCancellationAfterWeaponSwitch();
-        }
+        SoldierAnimator?.RefreshActiveWeaponParameter();
 
         if (Equipment != null)
         {
@@ -721,6 +700,9 @@ public class SoldierController : MonoBehaviour
         if (newAction != SoldierActionState.Death && !IsAlive)
             return false;
 
+        if (newAction == SoldierActionState.Attack && SoldierAnimator != null && !SoldierAnimator.CanStartAttack())
+            return false;
+
         if (ActionState == SoldierActionState.None)
             return true;
 
@@ -804,7 +786,7 @@ public class SoldierController : MonoBehaviour
             return;
 
         float elapsed = Time.time - currentActionStartedAt;
-        float failsafeSeconds = ResolveAttackActionFailsafeSeconds();
+        float failsafeSeconds = attackActionFailsafeSeconds;
 
         if (actionDebugWarningsEnabled &&
             !hasLoggedActionStuckWarning &&
@@ -827,41 +809,25 @@ public class SoldierController : MonoBehaviour
             this);
 
         // Use the normal interruption path so SquadCombat clears any committed
-        // melee target, projectile target/weapon, release timer, and other
+        // melee target, projectile target/weapon, and other
         // action-owned runtime state. Presentation receives CancelAttack too.
         CancelCurrentAction();
     }
 
-    float ResolveAttackActionFailsafeSeconds()
-    {
-        float failsafe = attackActionFailsafeSeconds;
-
-        // Ranged attacks deliberately hold before release. Never let the watchdog
-        // expire before the authored hold has had ample time to release and finish.
-        WeaponProfile weapon = ActiveWeaponProfile;
-        if (weapon != null && weapon.weaponKind == WeaponKind.Ranged)
-        {
-            failsafe = Mathf.Max(
-                failsafe,
-                weapon.animationRangedAttackHoldTime +
-                rangedAttackFailsafeGraceSeconds);
-        }
-
-        return failsafe;
-    }
-    
     #endregion
 
     #region Combat Visuals / Animation Hooks
 
     public void OnAttackImpact()
     {
-        Combat?.ResolveAttackImpact();
+        if (ActionState == SoldierActionState.Attack && IsAlive && IsUsingMeleeWeapon)
+            Combat?.ResolveAttackImpact();
     }
 
     public void OnProjectileRelease()
     {
-        Combat?.ResolveProjectileRelease();
+        if (ActionState == SoldierActionState.Attack && IsAlive && IsUsingRangedWeapon)
+            Combat?.ResolveProjectileRelease();
     }
 
     public void OnAttackEnd()

@@ -9,7 +9,7 @@ using UnityEngine;
 ///
 /// This is intentionally a partial of the single SquadCombat MonoBehaviour rather
 /// than a second component. It owns ranged squad policy, avoidance, ammunition,
-/// firing setup/facing, melee fallback, hold/release timing, and projectile release
+/// firing setup/facing, melee fallback, and projectile release
 /// while sharing one authoritative combat target/state with the coordinator.
 ///
 public partial class SquadCombat
@@ -45,11 +45,6 @@ public partial class SquadCombat
     private readonly Dictionary<SoldierController, WeaponProfile> rangedPendingProjectileWeapons =
         new Dictionary<SoldierController, WeaponProfile>();
 
-    // Ranged attacks enter a looping RangedAttackHold first. Gameplay owns this
-    // delay and explicitly tells the Animator when to enter RangedAttackRelease.
-    private readonly Dictionary<SoldierController, float> rangedReleaseTimers =
-        new Dictionary<SoldierController, float>();
-    
     void TickRangedCombat()
     {
         switch (currentCombatExecutionMode)
@@ -227,34 +222,6 @@ public partial class SquadCombat
             soldier.CancelCurrentAction();
         }
     }
-    void TickRangedReleaseTimer(SoldierController soldier)
-    {
-        if (soldier == null ||
-            !rangedReleaseTimers.TryGetValue(soldier, out float releaseTimer))
-        {
-            return;
-        }
-
-        releaseTimer -= Time.deltaTime;
-
-        if (releaseTimer > 0f)
-        {
-            rangedReleaseTimers[soldier] = releaseTimer;
-            return;
-        }
-
-        // Consume first so one attack can issue RangedRelease only once.
-        rangedReleaseTimers.Remove(soldier);
-
-        if (!soldier.IsAlive ||
-            soldier.ActionState != SoldierActionState.Attack ||
-            !soldier.IsUsingRangedWeapon)
-        {
-            return;
-        }
-
-        soldier.SoldierAnimator?.ReleaseRangedAttack();
-    }
     bool TryCancelInvalidPendingRangedAttack(
         SoldierController attacker,
         RangedCombatStats rangedStats)
@@ -297,7 +264,7 @@ public partial class SquadCombat
         }
 
         // CancelCurrentAction routes through the existing interruption pipeline,
-        // which clears the pending projectile, ranged release timer, and Animator
+        // which clears the pending projectile and Animator
         // hold via CancelAttack.
         attacker.CancelCurrentAction();
         return true;
@@ -305,32 +272,13 @@ public partial class SquadCombat
     void BeginRangedAttack(
         SoldierController attacker,
         SoldierController target,
-        WeaponProfile weaponProfile,
-        RangedCombatStats rangedStats)
+        WeaponProfile weaponProfile)
     {
         if (attacker == null || target == null)
             return;
 
-        float rangedHoldTime = weaponProfile != null
-            ? Mathf.Max(0f, weaponProfile.animationRangedAttackHoldTime)
-            : 0f;
-
-        rangedReleaseTimers[attacker] = rangedHoldTime;
-
-        if (weaponProfile != null && rangedStats.projectilePrefab != null)
-        {
-            rangedPendingProjectileTargets[attacker] = target;
-            rangedPendingProjectileWeapons[attacker] = weaponProfile;
-            return;
-        }
-
-        if (!TryConsumeRangedAmmunition())
-            return;
-
-        ResolveRangedHit(
-            attacker,
-            target,
-            rangedStats);
+        rangedPendingProjectileTargets[attacker] = target;
+        rangedPendingProjectileWeapons[attacker] = weaponProfile;
     }
     void ResolveRangedHit(
         SoldierController attacker,
@@ -363,7 +311,7 @@ public partial class SquadCombat
     }
     public void ResolveSoldierProjectileRelease(SoldierController attacker)
     {
-        if (attacker == null)
+        if (attacker == null || !attacker.IsAlive || attacker.ActionState != SoldierActionState.Attack || !attacker.IsUsingRangedWeapon)
             return;
 
         if (!rangedPendingProjectileTargets.TryGetValue(
@@ -386,12 +334,18 @@ public partial class SquadCombat
         if (target == null || !target.IsAlive)
             return;
 
-        if (weaponProfile == null ||
-            weaponProfile.ranged.projectilePrefab == null)
+        if (weaponProfile == null || attacker.ActiveWeaponProfile != weaponProfile)
             return;
 
         if (!TryConsumeRangedAmmunition())
             return;
+
+        RangedCombatStats rangedStats = attacker.Stats != null ? attacker.Stats.ranged : weaponProfile.ranged;
+        if (rangedStats.projectilePrefab == null)
+        {
+            ResolveRangedHit(attacker, target, rangedStats);
+            return;
+        }
 
         Transform attackOrigin = attacker.AttackOrigin;
         Vector3 spawnPosition = attackOrigin != null
@@ -403,7 +357,7 @@ public partial class SquadCombat
             : attacker.transform.rotation;
 
         GameObject projectileObject = Instantiate(
-            weaponProfile.ranged.projectilePrefab,
+            rangedStats.projectilePrefab,
             spawnPosition,
             spawnRotation);
 
@@ -430,7 +384,6 @@ public partial class SquadCombat
 
         rangedPendingProjectileTargets.Remove(soldier);
         rangedPendingProjectileWeapons.Remove(soldier);
-        rangedReleaseTimers.Remove(soldier);
     }
     bool IsAuthoredRangedCombat()
     {
@@ -1106,5 +1059,3 @@ public partial class SquadCombat
 
     #endregion
 }
-
-

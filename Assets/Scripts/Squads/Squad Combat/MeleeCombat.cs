@@ -1328,7 +1328,6 @@ public partial class SquadCombat
         formedReserveBlockedSitTimers[soldier] -= Time.deltaTime;
         formedReserveBehindFriendlySearchTimers[soldier] -= Time.deltaTime;
 
-        TickRangedReleaseTimer(soldier);
     }
     bool TryFindImmediateMeleeContactTarget(
         SoldierController soldier,
@@ -1624,8 +1623,7 @@ public partial class SquadCombat
             BeginRangedAttack(
                 attacker,
                 target,
-                weaponProfile,
-                rangedStats);
+                weaponProfile);
 
             return;
         }
@@ -1782,7 +1780,6 @@ public partial class SquadCombat
         
         rangedPendingProjectileTargets.Clear();
         rangedPendingProjectileWeapons.Clear();
-        rangedReleaseTimers.Clear();
 
         if (clearAttackTimers)
             formedAttackTimers.Clear();

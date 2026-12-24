@@ -42,24 +42,8 @@ public class WeaponProfile : ScriptableObject
     [Tooltip("Effects this weapon has before upgrades add or remove effects.")]
     public List<WeaponEffectData> baseWeaponEffects = new List<WeaponEffectData>();
 
-    [Header("Animation Presentation")]
-    [Tooltip("Pre-authored Animator Override Controller applied while this weapon is active. It must use the soldier's compatible base controller.")]
-    public AnimatorOverrideController animatorOverrideController;
-
-    [Min(1)]
-    [Tooltip("Number of authored AttackVariant melee states available while this weapon is active.")]
-    public int animationAttackVariantCount = 1;
-
-    [Min(0f)]
-    [Tooltip("Seconds from beginning a ranged Attack action until SquadCombat triggers RangedRelease. RangedAttackHold should loop until this delay expires.")]
-    public float animationRangedAttackHoldTime = 0.35f;
-
-
-    
     void OnValidate()
     {
-        animationAttackVariantCount = Mathf.Max(1, animationAttackVariantCount);
-        animationRangedAttackHoldTime = Mathf.Max(0f, animationRangedAttackHoldTime);
 
         melee.meleeAttack = Mathf.Max(0, melee.meleeAttack);
         melee.weaponDamage = Mathf.Max(0, melee.weaponDamage);
