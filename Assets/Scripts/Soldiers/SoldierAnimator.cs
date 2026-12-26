@@ -51,7 +51,7 @@ public class SoldierAnimator : MonoBehaviour
     private static readonly int IsAttacking = Animator.StringToHash("IsAttacking");
     private static readonly int Attack = Animator.StringToHash("Attack");
     private static readonly int ChargeAttack = Animator.StringToHash("ChargeAttack");
-    private static readonly int CancelAttack = Animator.StringToHash("CancelAttack");
+    private static readonly int Interrupt = Animator.StringToHash("Interrupt");
     private static readonly int AttackVariant = Animator.StringToHash("AttackVariant");
     private static readonly int HitReact = Animator.StringToHash("HitReact");
     private static readonly int Death = Animator.StringToHash("Death");
@@ -71,7 +71,7 @@ public class SoldierAnimator : MonoBehaviour
         foreach (var parameter in animator.parameters)
             parameters[parameter.nameHash] = parameter.type;
         ValidateParameter(Attack, AnimatorControllerParameterType.Trigger, "Attack");
-        ValidateParameter(CancelAttack, AnimatorControllerParameterType.Trigger, "CancelAttack");
+        ValidateParameter(Interrupt, AnimatorControllerParameterType.Trigger, "Interrupt");
         ValidateParameter(Death, AnimatorControllerParameterType.Trigger, "Death");
         ValidateParameter(MoveSpeed, AnimatorControllerParameterType.Float, "MoveSpeed");
         reserveRallyAnimationTimer = NextRallyTime();
@@ -145,12 +145,14 @@ public class SoldierAnimator : MonoBehaviour
             SetBool(IsMoving, false);
             if (Has(MoveSpeed, AnimatorControllerParameterType.Float)) animator.SetFloat(MoveSpeed, 0f);
         }
+        // A newly committed action takes precedence over a reset requested
+        // when the previous action was cancelled in the same frame.
+        Reset(Interrupt);
         Reset(Attack); Reset(ChargeAttack); Reset(HitReact); Reset(Rally);
         SetBool(IsAttacking, actionState == SoldierActionState.Attack);
         switch (actionState)
         {
             case SoldierActionState.Attack:
-                Reset(CancelAttack);
                 bool charge = preserveLocomotion && Has(ChargeAttack, AnimatorControllerParameterType.Trigger);
                 int count = charge ? chargeAttackVariantCount : soldierController != null && soldierController.IsUsingRangedWeapon ? rangedAttackVariantCount : meleeAttackVariantCount;
                 if (Has(AttackVariant, AnimatorControllerParameterType.Int)) animator.SetInteger(AttackVariant, Random.Range(1, Mathf.Max(1, count) + 1));
@@ -158,26 +160,43 @@ public class SoldierAnimator : MonoBehaviour
                 Trigger(charge ? ChargeAttack : Attack);
                 break;
             case SoldierActionState.HitReact: Trigger(HitReact); break;
-            case SoldierActionState.Death: Reset(CancelAttack); Trigger(Death); break;
+            case SoldierActionState.Death: Trigger(Death); break;
         }
     }
 
+    /// <summary>
+    /// Returns temporary animation states to the controller's normal idle or
+    /// locomotion state. Presentation only: does not cancel gameplay actions.
+    /// Death is terminal and must never be interrupted.
+    /// </summary>
+    public void InterruptAnimation()
+    {
+        if (animator == null ||
+            (soldierController != null && soldierController.ActionState == SoldierActionState.Death))
+            return;
+
+        // Clear pending action triggers so the reset cannot accidentally
+        // start a stale attack, hit reaction or rally.
+        Reset(Attack);
+        Reset(ChargeAttack);
+        Reset(HitReact);
+        Reset(Rally);
+        SetBool(IsAttacking, false);
+        Trigger(Interrupt);
+    }
+
+    /// <summary>Reset presentation when a temporary gameplay action finishes.</summary>
     public void HandleActionCompleted(SoldierActionState actionState)
     {
-        if (actionState == SoldierActionState.Attack)
-        {
-            Reset(Attack); Reset(ChargeAttack); SetBool(IsAttacking, false); Trigger(CancelAttack);
-        }
-        else if (actionState == SoldierActionState.HitReact) Reset(HitReact);
+        if (actionState != SoldierActionState.None && actionState != SoldierActionState.Death)
+            InterruptAnimation();
     }
 
+    /// <summary>Reset presentation when a temporary gameplay action is cancelled.</summary>
     public void HandleActionCancelled(SoldierActionState actionState)
     {
-        if (actionState == SoldierActionState.Attack)
-        {
-            Reset(Attack); Reset(ChargeAttack); SetBool(IsAttacking, false); Trigger(CancelAttack);
-        }
-        else if (actionState == SoldierActionState.HitReact) Reset(HitReact);
+        if (actionState != SoldierActionState.None && actionState != SoldierActionState.Death)
+            InterruptAnimation();
     }
 
     bool Has(int hash, AnimatorControllerParameterType type) => animator != null && parameters.TryGetValue(hash, out var actual) && actual == type;
@@ -200,6 +219,10 @@ public class SoldierAnimator : MonoBehaviour
         reserveRallyAnimationTimer -= Time.deltaTime;
         if (reserveRallyAnimationTimer > 0f) return;
         reserveRallyAnimationTimer = NextRallyTime();
-        if (Random.value < reserveRallyAnimationChance) Trigger(Rally);
+        if (Random.value < reserveRallyAnimationChance)
+        {
+            Reset(Interrupt);
+            Trigger(Rally);
+        }
     }
 }
