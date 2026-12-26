@@ -20,6 +20,7 @@ public class SoldierAnimator : MonoBehaviour
     [Min(1)] [SerializeField] private int chargeAttackVariantCount = 1;
 
     [Header("Locomotion")]
+    [Tooltip("Minimum measured horizontal displacement speed (units/second) needed to animate movement.")]
     [Min(0f)] [SerializeField] private float locomotionVelocityDeadZone = 0.025f;
     [Min(0f)] [SerializeField] private float locomotionReleaseDelay = 0.04f;
     [Min(0f)] [SerializeField] private float locomotionBlendDampTime = 0.12f;
@@ -38,6 +39,8 @@ public class SoldierAnimator : MonoBehaviour
 
     private readonly Dictionary<int, AnimatorControllerParameterType> parameters = new();
     private int locomotionSampleFrame = -1;
+    private Vector3 locomotionPreviousPosition;
+    private bool locomotionHasPositionSample;
     private float locomotionReleaseTimer;
     private float reserveRallyAnimationTimer;
     public bool IsMovingVisual { get; private set; }
@@ -95,18 +98,43 @@ public class SoldierAnimator : MonoBehaviour
         TickReserveRally();
     }
 
-    // Both rider and mount read the same sample, independent of Update order.
+    /// <summary>
+    /// Samples actual horizontal movement of the soldier root, once per frame.
+    /// Rider and mount share this sample regardless of their Update order.
+    /// </summary>
     public void SampleLocomotion()
     {
         if (locomotionSampleFrame == Time.frameCount) return;
+
+        bool consecutiveSample = locomotionHasPositionSample &&
+            locomotionSampleFrame == Time.frameCount - 1;
         locomotionSampleFrame = Time.frameCount;
-        if (soldierController == null || soldierMotor == null || !soldierController.IsAlive || soldierController.IsMovementLocked)
+
+        if (soldierController == null)
+        {
+            locomotionHasPositionSample = false;
+            ClearLocomotion();
+            return;
+        }
+
+        // Sample the gameplay root, not the animated model or its bones.
+        Vector3 position = soldierController.transform.position;
+        Vector3 displacement = position - locomotionPreviousPosition;
+        locomotionPreviousPosition = position;
+        locomotionHasPositionSample = true;
+
+        // Always advance the position baseline, including during movement locks.
+        // Avoid a false movement spike on the first sample or after a skipped frame.
+        if (!consecutiveSample || !soldierController.IsAlive || soldierController.IsMovementLocked)
         {
             ClearLocomotion();
             return;
         }
-        Vector3 velocity = soldierMotor.Velocity;
-        velocity.y = 0f;
+
+        if (Time.deltaTime <= 0f) return;
+
+        displacement.y = 0f;
+        Vector3 velocity = displacement / Time.deltaTime;
         bool moving = velocity.sqrMagnitude > locomotionVelocityDeadZone * locomotionVelocityDeadZone;
         if (moving) locomotionReleaseTimer = locomotionReleaseDelay;
         else locomotionReleaseTimer = Mathf.Max(0f, locomotionReleaseTimer - Time.deltaTime);
